@@ -183,3 +183,109 @@ test("single script tag auto-initialises from data attributes", async ({ page })
   await openAndSend(page, "hello");
   await expect(w.locator(".cw-bubble--bot").first()).toContainText("Hello there");
 });
+
+test("restores the transcript after reload and mirrors it into a second tab", async ({
+  page,
+  context,
+}) => {
+  await page.goto("/e2e/pages/es.html?persist=true");
+  const other = await context.newPage();
+  await other.goto("/e2e/pages/es.html?persist=true");
+
+  await openAndSend(page, "hello");
+  await expect(widget(page).locator(".cw-bubble--bot").first()).toContainText("Hello there");
+  // the second tab shows both rows without any request of its own
+  await expect(widget(other).locator(".cw-bubble--user")).toHaveText(["hello"]);
+  await expect(widget(other).locator(".cw-bubble--bot").first()).toContainText("Hello there");
+  await expect(widget(other).locator(".cw-launcher__badge")).toHaveText("1");
+
+  await openAndSend(page, "buttons");
+  await expect(widget(other).locator(".cw-chip")).toHaveCount(2);
+
+  await page.reload();
+  const w = widget(page);
+  await expect(w.locator(".cw-bubble--user")).toHaveText(["hello", "buttons"]);
+  await expect(w.locator(".cw-chip")).toHaveCount(2);
+  await expect(w.locator(".cw-bubble--bot strong").first()).toHaveText("there");
+  expect(
+    await page.evaluate(() =>
+      (window as unknown as { events: Array<{ type: string }> }).events.map((e) => e.type),
+    ),
+  ).toContain("history-restored");
+
+  // clearing in one tab clears the other
+  await w.locator(".cw-launcher").click();
+  await w.locator(".cw-action--clear").click();
+  await expect(widget(other).locator(".cw-row")).toHaveCount(0);
+  await other.close();
+});
+
+test("feedback buttons send the vote silently and show thanks", async ({ page }) => {
+  await page.goto("/e2e/pages/es.html?feedback=true");
+  const w = widget(page);
+  await openAndSend(page, "hello");
+  const up = w.locator(".cw-feedback__btn--up").first();
+  await expect(up).toHaveAttribute("aria-label", "Helpful");
+  const [request] = await Promise.all([
+    page.waitForRequest(
+      (r) =>
+        r.url().includes("/webhooks/rest/webhook") && r.postData()?.includes("/feedback") === true,
+    ),
+    up.click(),
+  ]);
+  expect(request.postDataJSON().message).toBe('/feedback{"vote":"up"}');
+  await expect(w.locator(".cw-feedback__thanks")).toHaveText("Thanks for your feedback");
+  await expect(w.locator(".cw-bubble--bot").last()).toHaveText("Thanks for the feedback!");
+  await expect(w.locator(".cw-bubble--user")).toHaveCount(1);
+});
+
+test("human handoff switches the header and announces the agent", async ({ page }) => {
+  await page.goto("/e2e/pages/es.html?timestamps=true");
+  const w = widget(page);
+  await openAndSend(page, "handoff");
+  await expect(w.locator(".cw-header__title")).toHaveText("Maria");
+  await expect(w.locator(".cw-header__subtitle")).toHaveText("Live agent");
+  await expect(w).toHaveAttribute("handoff", "active");
+  await expect(w.locator(".cw-system").last()).toHaveText("You are now chatting with Maria");
+  await expect(w.locator("time.cw-time").first()).toHaveText(/\d{1,2}:\d{2}/);
+  await openAndSend(page, "bye");
+  await expect(w.locator(".cw-header__title")).toHaveText("Ava");
+  await expect(w.locator(".cw-system").last()).toHaveText("The conversation with Maria has ended");
+});
+
+test("locale pack and right-to-left layout", async ({ page }) => {
+  await page.goto("/e2e/pages/es.html?locale=ar");
+  const w = widget(page);
+  await expect(w).toHaveAttribute("dir", "rtl");
+  await w.locator(".cw-launcher").click();
+  await expect(w.locator(".cw-input")).toHaveAttribute("placeholder", "اكتب رسالة…");
+  const direction = await w.locator(".cw-panel").evaluate((el) => getComputedStyle(el).direction);
+  expect(direction).toBe("rtl");
+  // the bot bubble's flat corner follows the writing direction
+  await openAndSend(page, "hello");
+  const radius = await w
+    .locator(".cw-bubble--bot")
+    .first()
+    .evaluate((el) => getComputedStyle(el).borderBottomRightRadius);
+  expect(radius).toBe("4px");
+});
+
+test("proactive trigger shows a greeting and counts the reply as unread", async ({ page }) => {
+  const triggers = JSON.stringify([
+    { on: "delay", value: 300, action: "message", text: "Need help?" },
+  ]);
+  await page.goto(`/e2e/pages/es.html?triggers=${encodeURIComponent(triggers)}`);
+  const w = widget(page);
+  await expect(w.locator(".cw-greeting")).toBeVisible();
+  await expect(w.locator(".cw-greeting__text")).toHaveText("Need help?");
+  await expect(w.locator(".cw-launcher__badge")).toHaveText("1");
+  await expect(w.locator(".cw-launcher")).toHaveAttribute("aria-label", "Open chat (1 unread)");
+  await w.locator(".cw-greeting").click();
+  await expect(w.locator(".cw-panel")).toBeVisible();
+  await expect(w.locator(".cw-launcher__badge")).toBeHidden();
+  await expect(w.locator(".cw-bubble--bot").first()).toHaveText("Need help?");
+  // once per session: a reload must not fire it again
+  await page.reload();
+  await page.waitForTimeout(600);
+  await expect(w.locator(".cw-greeting")).toBeHidden();
+});

@@ -69,6 +69,8 @@ The ES build code-splits: Chart.js and Socket.IO are loaded only when a chart or
 | `metadata`                                             | –                                             | Object or function; sent with every message as REST `metadata` / Socket.IO `metadata`                                                        |
 | `senderId`                                             | generated                                     | Conversation id                                                                                                                              |
 | `persistSession`                                       | `true`                                        | Keep the sender id in `localStorage` across page loads                                                                                       |
+| `persistHistory`                                       | `true`                                        | Keep the transcript across reloads and mirror it live into other open tabs (BroadcastChannel). Needs `persistSession`                        |
+| `historyLimit` / `historyTtlMs`                        | `50` / 24 h                                   | Transcript size and age limits                                                                                                               |
 | `storageKey`                                           | `chatbot-widget`                              | Prefix for storage keys                                                                                                                      |
 | `requestTimeoutMs`                                     | `30000`                                       | REST request timeout; also the Socket.IO handshake timeout                                                                                   |
 | `initialPayload`                                       | –                                             | Sent silently the first time the chat opens, e.g. `/greet`                                                                                   |
@@ -78,7 +80,13 @@ The ES build code-splits: Chart.js and Socket.IO are loaded only when a chart or
 | `position`                                             | `"right"`                                     | `"right"` or `"left"`                                                                                                                        |
 | `theme`                                                | `"auto"`                                      | `"auto"` follows `prefers-color-scheme`; or `"light"` / `"dark"`                                                                             |
 | `primaryColor`                                         | –                                             | Shortcut for `--cw-primary`                                                                                                                  |
-| `messages`                                             | English                                       | Every UI string, for localisation                                                                                                            |
+| `locale`                                               | `<html lang>` → browser                       | BCP 47 tag. Picks the built-in string pack (`en`, `es`, `de`, `fr`, `pt`, `hi`, `ar`), text direction and time format                        |
+| `dir`                                                  | `"auto"`                                      | `"ltr"` / `"rtl"`; `auto` follows `locale`                                                                                                   |
+| `showTimestamps`                                       | `false`                                       | `<time>` under every message, formatted for `locale`                                                                                         |
+| `unreadBadge`                                          | `true`                                        | Count replies that arrive while closed on the launcher                                                                                       |
+| `feedback`                                             | disabled                                      | `{ enabled, send, intent }`: thumbs up/down under bot text; `send` posts `/{intent}{"vote":"up"}` silently                                   |
+| `triggers`                                             | `[]`                                          | Proactive rules, see Triggers                                                                                                                |
+| `messages`                                             | from `locale`                                 | Override any UI string                                                                                                                       |
 | `debug`                                                | `false`                                       | Console diagnostics                                                                                                                          |
 | `onEvent`                                              | –                                             | `(event) => void`; see Events                                                                                                                |
 
@@ -114,15 +122,77 @@ await widget.send("/greet", ""); // send silently
 await widget.restart(); // clear and send /restart
 widget.clear(); // clear screen only
 widget.receive([{ text: "Proactive message" }]); // render bot messages from your own code
+widget.setHandoff({ status: "active", agent: { name: "Maria", avatar: "https://…" } });
+widget.setHandoff({ status: "ended", agent: { name: "Maria" } }); // back to the bot
 widget.config = { ...widget.config, theme: "dark" }; // reconfigure live
 widget.senderId;
 widget.open;
+widget.unreadCount;
+widget.handoff; // current HandoffState or null
+widget.history; // stored transcript entries
 ```
+
+## Conversation persistence
+
+With `persistHistory` (default on) the transcript is stored in `localStorage` under
+`<storageKey>:history`, scoped to the sender id and dropped after `historyTtlMs`. Reloading
+re-renders it (without re-sending `initialPayload` or re-prompting for location), and every open
+tab mirrors new messages, clears and handoff changes live through a `BroadcastChannel`. Turn it
+off for shared kiosks or when the transcript contains data that must not stay in the browser.
+
+## Human handoff
+
+Send this from a custom action (or `pattern_human_handoff` in Rasa Pro) when an agent takes over:
+
+```json
+{
+  "custom": {
+    "payload": "handoff",
+    "data": { "status": "active", "agent": { "name": "Maria", "avatar": "https://…" } }
+  }
+}
+```
+
+`status` is `requested`, `active` or `ended`. The header shows the agent, bot rows use the agent's
+avatar, a status line is announced, the element gets a `handoff="active"` attribute for your own
+CSS, and a `handoff` event fires. The state survives reloads with the transcript. Routing the
+conversation to an agent desk (Chatwoot, Zendesk, Salesforce) happens on the server: the widget
+keeps talking to the same Rasa endpoint, so your action server or a proxy forwards messages while
+`active` and sends `ended` when the agent closes the ticket.
+
+## Triggers
+
+```js
+init({
+  serverUrl: "…",
+  triggers: [
+    { on: "delay", value: 15000, action: "greeting", text: "Questions about pricing?" },
+    { on: "scroll", value: 70, action: "message", text: "Want a demo? Just ask." },
+    { on: "exit", action: "payload", payload: "/offer_help" },
+  ],
+});
+```
+
+`on`: `delay` (ms), `scroll` (% of page), `exit` (pointer leaves through the top edge).
+`action`: `open`, `greeting` (bubble only), `message` (bot message + bubble while closed) or
+`payload` (sent silently). Each rule fires once per browser session unless `once: false`.
 
 ## Events
 
 `onEvent` and DOM events (`chatbot-widget:<type>`, bubbling and composed) fire for
-`ready`, `open`, `close`, `message-sent`, `message-received`, `restart`, `clear`, `error`.
+`ready`, `open`, `close`, `message-sent`, `message-received`, `restart`, `clear`, `feedback`,
+`handoff`, `trigger`, `history-restored`, `unread`, `error`.
+
+Forward them to your analytics with one listener, e.g. for GA4 / Google Tag Manager:
+
+```js
+document.addEventListener("chatbot-widget:message-sent", (e) =>
+  window.dataLayer?.push({ event: "chat_message_sent", chat_text_length: e.detail.text.length }),
+);
+document.addEventListener("chatbot-widget:feedback", (e) =>
+  window.dataLayer?.push({ event: "chat_feedback", chat_vote: e.detail.vote }),
+);
+```
 
 ```js
 document.addEventListener("chatbot-widget:message-sent", (e) => console.log(e.detail));
@@ -141,6 +211,7 @@ Standard `text`, `image`, `buttons`, `attachment{type:"video"}` plus `custom` pa
 | `chart`          | `{ title, labels, backgroundColor, chartsData, chartType, displayLegend }`   |
 | `pdf_attachment` | `custom.url`, `custom.title`                                                 |
 | `location`       | asks the browser for coordinates and sends `/inform{"latitude","longitude"}` |
+| `handoff`        | `{ status: "requested" \| "active" \| "ended", agent?: { name, avatar } }`   |
 
 Socket.IO payloads (`quick_replies`, `attachment{type:"image"}`, bare custom objects) are normalised to the same shapes.
 

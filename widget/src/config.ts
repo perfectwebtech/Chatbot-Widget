@@ -1,3 +1,4 @@
+import { isRtlLocale, LOCALES, messagesForLocale } from "./locales";
 import type { WidgetEvent } from "./types";
 
 export type TransportKind = "rest" | "socketio";
@@ -19,6 +20,42 @@ export interface WidgetMessages {
   locationDenied: string;
   retry: string;
   offline: string;
+  feedbackUp: string;
+  feedbackDown: string;
+  feedbackThanks: string;
+  /** `{count}` placeholder. */
+  unread: string;
+  handoffRequested: string;
+  /** `{agent}` placeholder. */
+  handoffActive: string;
+  /** `{agent}` placeholder. */
+  handoffEnded: string;
+  liveAgent: string;
+  dismiss: string;
+}
+
+export interface FeedbackConfig {
+  /** Show thumbs up / down under bot text replies. */
+  enabled: boolean;
+  /** Also tell the bot: sends `/{intent}{"vote":"up"|"down"}` silently. */
+  send: boolean;
+  intent: string;
+}
+
+export interface TriggerConfig {
+  /** `delay`: after `value` ms. `scroll`: once `value` % of the page is scrolled. `exit`: exit intent. */
+  on: "delay" | "scroll" | "exit";
+  value?: number;
+  /**
+   * `open`: open the chat. `greeting`: show the greeting bubble with `text`.
+   * `message`: show `text` as a bot message (and the greeting bubble while closed).
+   * `payload`: send `payload` to the bot silently.
+   */
+  action: "open" | "greeting" | "message" | "payload";
+  text?: string;
+  payload?: string;
+  /** Fire at most once per browser session (default true). */
+  once?: boolean;
 }
 
 export interface GreetingConfig {
@@ -66,6 +103,15 @@ export interface WidgetConfig {
   senderId?: string;
   /** Keep the same conversation id across page loads via localStorage. */
   persistSession: boolean;
+  /**
+   * Keep the transcript across page loads and in sync between open tabs.
+   * Needs `persistSession`.
+   */
+  persistHistory: boolean;
+  /** Most recent entries kept in the transcript. */
+  historyLimit: number;
+  /** Drop a stored transcript older than this. 0 keeps it forever. */
+  historyTtlMs: number;
   storageKey: string;
   requestTimeoutMs: number;
   /** Payload sent automatically the first time the chat opens, e.g. `/greet`. */
@@ -81,35 +127,34 @@ export interface WidgetConfig {
   theme: "auto" | "light" | "dark";
   /** Primary brand colour; every other colour derives from the CSS custom properties. */
   primaryColor?: string;
+  /**
+   * BCP 47 tag. Picks the built-in string pack, the text direction and the time
+   * format. Defaults to the page's `<html lang>`, then the browser language.
+   */
+  locale?: string;
+  /** Text direction; `auto` derives it from `locale`. */
+  dir: "auto" | "ltr" | "rtl";
+  /** Show the time under every message. */
+  showTimestamps: boolean;
+  /** Count bot replies that arrive while the chat is closed on the launcher. */
+  unreadBadge: boolean;
+  feedback: FeedbackConfig;
+  triggers: TriggerConfig[];
   messages: WidgetMessages;
 
   debug: boolean;
   onEvent?: (event: WidgetEvent) => void;
 }
 
-export type PartialWidgetConfig = Partial<Omit<WidgetConfig, "messages" | "greeting">> & {
+export type PartialWidgetConfig = Partial<
+  Omit<WidgetConfig, "messages" | "greeting" | "feedback">
+> & {
   messages?: Partial<WidgetMessages>;
   greeting?: Partial<GreetingConfig>;
+  feedback?: Partial<FeedbackConfig>;
 };
 
-export const DEFAULT_MESSAGES: WidgetMessages = {
-  inputPlaceholder: "Type a message…",
-  fallback: "Sorry, something went wrong. Please try again.",
-  dropdownPlaceholder: "Choose an option",
-  restart: "Restart conversation",
-  clear: "Clear messages",
-  close: "Close chat",
-  open: "Open chat",
-  send: "Send message",
-  typing: "Bot is typing",
-  expandChart: "Expand chart",
-  previous: "Previous",
-  next: "Next",
-  downloadPdf: "Download PDF",
-  locationDenied: "Location access was denied.",
-  retry: "Retry",
-  offline: "Connection lost. Reconnecting…",
-};
+export const DEFAULT_MESSAGES: WidgetMessages = LOCALES.en!;
 
 export const DEFAULT_CONFIG: WidgetConfig = {
   serverUrl: "http://localhost:5005/webhooks/rest/webhook",
@@ -120,6 +165,9 @@ export const DEFAULT_CONFIG: WidgetConfig = {
   socketUserEvent: "user_uttered",
   socketBotEvent: "bot_uttered",
   persistSession: true,
+  persistHistory: true,
+  historyLimit: 50,
+  historyTtlMs: 24 * 60 * 60 * 1000,
   storageKey: "chatbot-widget",
   requestTimeoutMs: 30_000,
   botName: "Assistant",
@@ -132,19 +180,50 @@ export const DEFAULT_CONFIG: WidgetConfig = {
   openOnLoad: false,
   position: "right",
   theme: "auto",
+  dir: "auto",
+  showTimestamps: false,
+  unreadBadge: true,
+  feedback: { enabled: false, send: true, intent: "feedback" },
+  triggers: [],
   messages: DEFAULT_MESSAGES,
   debug: false,
 };
 
+/** `<html lang>` first, then the browser language. */
+export function detectLocale(): string {
+  if (typeof document !== "undefined") {
+    const lang = document.documentElement?.lang?.trim();
+    if (lang) return lang;
+  }
+  if (typeof navigator !== "undefined" && navigator.language) return navigator.language;
+  return "en";
+}
+
+/** Effective text direction for a resolved config. */
+export function resolveDir(config: Pick<WidgetConfig, "dir" | "locale">): "ltr" | "rtl" {
+  if (config.dir === "ltr" || config.dir === "rtl") return config.dir;
+  return isRtlLocale(config.locale) ? "rtl" : "ltr";
+}
+
 /** Deep-merge user options over the defaults. */
 export function resolveConfig(overrides: PartialWidgetConfig = {}): WidgetConfig {
-  const { messages, greeting, ...rest } = overrides;
-  return {
+  const { messages, greeting, feedback, ...rest } = overrides;
+  const locale = rest.locale ?? detectLocale();
+  const resolved: WidgetConfig = {
     ...DEFAULT_CONFIG,
     ...stripUndefined(rest),
-    messages: { ...DEFAULT_MESSAGES, ...stripUndefined(messages ?? {}) },
+    locale,
+    messages: {
+      ...DEFAULT_MESSAGES,
+      ...messagesForLocale(locale),
+      ...stripUndefined(messages ?? {}),
+    },
     greeting: { ...DEFAULT_CONFIG.greeting, ...stripUndefined(greeting ?? {}) },
+    feedback: { ...DEFAULT_CONFIG.feedback, ...stripUndefined(feedback ?? {}) },
   };
+  if (!Array.isArray(resolved.triggers)) resolved.triggers = [];
+  if (!resolved.persistSession) resolved.persistHistory = false;
+  return resolved;
 }
 
 function stripUndefined<T extends object>(obj: T): T {

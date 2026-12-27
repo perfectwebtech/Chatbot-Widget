@@ -61,6 +61,22 @@ export interface ChartData {
   displayLegend?: boolean | string;
 }
 
+export interface HandoffAgent {
+  name?: string;
+  avatar?: string;
+}
+
+/**
+ * Human handoff state. Sent by the bot as `custom: { payload: "handoff", data: { status, agent } }`
+ * or set from the host page with `widget.setHandoff()`.
+ */
+export interface HandoffState {
+  status: "requested" | "active" | "ended";
+  agent?: HandoffAgent;
+}
+
+export type FeedbackVote = "up" | "down";
+
 /** Events emitted by the widget element (`chatbot-widget:<name>`) and the `onEvent` hook. */
 export type WidgetEvent =
   | { type: "ready" }
@@ -70,4 +86,9 @@ export type WidgetEvent =
   | { type: "message-received"; messages: RasaMessage[] }
   | { type: "restart" }
   | { type: "clear" }
+  | { type: "feedback"; vote: FeedbackVote; text: string; message: RasaMessage }
+  | { type: "handoff"; state: HandoffState }
+  | { type: "trigger"; trigger: import("./config").TriggerConfig; index: number }
+  | { type: "history-restored"; count: number }
+  | { type: "unread"; count: number }
   | { type: "error"; error: unknown; context?: string };

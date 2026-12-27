@@ -26,14 +26,21 @@
     <script type="module">
       import { init } from "/dist/chatbot-widget.es.js";
       const params = new URLSearchParams(location.search);
-      window.widget = init({
+      const config = {
         serverUrl: "http://127.0.0.1:5005/webhooks/rest/webhook",
         streaming: params.get("streaming") === "true",
         botName: "Ava",
         greeting: { enabled: params.get("greeting") === "true" },
-        persistSession: false,
+        persistSession: params.get("persist") === "true",
+        showTimestamps: params.get("timestamps") === "true",
+        feedback: { enabled: params.get("feedback") === "true" },
         debug: true,
-      });
+      };
+      if (params.get("locale")) config.locale = params.get("locale");
+      if (params.get("triggers")) config.triggers = JSON.parse(params.get("triggers"));
+      window.events = [];
+      config.onEvent = (event) => window.events.push(event);
+      window.widget = init(config);
     </script>
   </body>
 </html>
