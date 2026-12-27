@@ -14,33 +14,46 @@ const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), 
  */
 export default defineConfig(({ mode }) => {
   const iife = mode === "iife";
+  const loader = mode === "loader";
   return {
     define: {
       __WIDGET_VERSION__: JSON.stringify(pkg.version),
     },
-    plugins: iife
-      ? []
-      : [dts({ bundleTypes: true, tsconfigPath: "./tsconfig.json", include: ["src"] })],
+    plugins:
+      iife || loader
+        ? []
+        : [dts({ bundleTypes: true, tsconfigPath: "./tsconfig.json", include: ["src"] })],
     build: {
       target: "es2020",
-      sourcemap: true,
-      emptyOutDir: !iife,
-      lib: {
-        entry: "src/index.ts",
-        name: "ChatbotWidget",
-        formats: iife ? ["iife"] : ["es"],
-        fileName: (format) => `chatbot-widget.${format}.js`,
-      },
+      sourcemap: !loader,
+      emptyOutDir: !iife && !loader,
+      lib: loader
+        ? {
+            entry: "src/loader.ts",
+            name: "ChatbotWidgetLoader",
+            formats: ["iife"],
+            fileName: () => "loader.js",
+          }
+        : {
+            entry: "src/index.ts",
+            name: "ChatbotWidget",
+            formats: iife ? ["iife"] : ["es"],
+            fileName: (format) => `chatbot-widget.${format}.js`,
+          },
       rollupOptions: {
-        output: iife
-          ? { inlineDynamicImports: true }
-          : {
-              chunkFileNames: "chunks/[name]-[hash].js",
-              manualChunks: {
-                chart: ["chart.js/auto"],
-                socket: ["socket.io-client"],
+        output:
+          iife || loader
+            ? { inlineDynamicImports: true }
+            : {
+                chunkFileNames: "chunks/[name]-[hash].js",
+                manualChunks(id) {
+                  if (id.includes("chart.js")) return "chart";
+                  if (id.includes("socket.io") || id.includes("engine.io")) return "socket";
+                  const locale = /src\/locales\/packs\/(\w+)\.ts$/.exec(id);
+                  if (locale && locale[1] !== "en") return `locale-${locale[1]}`;
+                  return undefined;
+                },
               },
-            },
       },
     },
     server: { port: 5173, strictPort: true },

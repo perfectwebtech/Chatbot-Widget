@@ -6,6 +6,7 @@ describe("TriggerManager", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     sessionStorage.clear();
+    TriggerManager.forget("k");
   });
   afterEach(() => vi.useRealTimers());
 

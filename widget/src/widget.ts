@@ -1,14 +1,16 @@
 import {
   configFromDataset,
+  remoteConfigUrl,
   resolveConfig,
   resolveDir,
+  sanitizeRemoteConfig,
   type PartialWidgetConfig,
   type TriggerConfig,
   type WidgetConfig,
 } from "./config";
 import { h, icon, ICONS, uuid } from "./dom";
 import { HistoryStore, type HistoryBroadcast, type HistoryEntry } from "./history";
-import { format } from "./locales";
+import { canLoadLocale, format, hasLocale, loadLocale } from "./locales/index";
 import {
   botRow,
   botTextBubble,
@@ -25,6 +27,13 @@ import styles from "./styles.css?inline";
 import { createTransport, type Transport } from "./transport";
 import { TriggerManager } from "./triggers";
 import type { FeedbackVote, HandoffState, RasaMessage, WidgetEvent } from "./types";
+
+/** Token issued by the auth gateway (`tokenUrl`). */
+interface GatewaySession {
+  token: string;
+  sender: string;
+  expiresAt: number;
+}
 
 let sharedSheet: CSSStyleSheet | null = null;
 
@@ -74,6 +83,11 @@ export class ChatbotWidgetElement extends HTMLElement {
   #triggers: TriggerManager | null = null;
   #handoff: HandoffState | null = null;
   #unread = 0;
+  #remote: PartialWidgetConfig | null = null;
+  #remoteState: "idle" | "loading" | "done" = "idle";
+  #session: GatewaySession | null = null;
+  #sessionPromise: Promise<void> | null = null;
+  #localeRequested: string | null = null;
 
   // shell references
   #launcher!: HTMLButtonElement;
@@ -210,6 +224,7 @@ export class ChatbotWidgetElement extends HTMLElement {
         const text = this.#queue.shift()!;
         this.#showTyping();
         try {
+          await this.#ensureSession();
           await this.#ensureTransport().send(text);
         } catch (error) {
           this.#hideTyping();
@@ -232,6 +247,7 @@ export class ChatbotWidgetElement extends HTMLElement {
     this.#showTyping();
     this.#setBusy(true);
     try {
+      await this.#ensureSession();
       await this.#ensureTransport().send("/restart");
     } catch (error) {
       this.#emit({ type: "error", error, context: "restart" });
@@ -264,16 +280,96 @@ export class ChatbotWidgetElement extends HTMLElement {
     this.#applyHandoff(state, { announce: true, persist: true });
   }
 
+  /** Allow storage from now on (same as setting `storageConsent: true`). */
+  grantConsent(): void {
+    this.config = { ...(this.#pending ?? {}), storageConsent: true };
+  }
+
+  /** The transcript as JSON or plain text, for "download my data" features. */
+  exportTranscript(format: "json" | "text" = "json"): string {
+    const entries = this.history.map((entry) => ({
+      role: entry.role,
+      time: new Date(entry.ts).toISOString(),
+      text: entry.text ?? entry.message?.text ?? "",
+      ...(entry.message && !entry.text ? { message: entry.message } : {}),
+    }));
+    if (format === "json") {
+      return JSON.stringify(
+        { senderId: this.#senderId, exportedAt: new Date().toISOString(), entries },
+        null,
+        2,
+      );
+    }
+    return entries
+      .map(
+        (entry) =>
+          `[${entry.time}] ${entry.role === "user" ? "You" : this.#config.botName}: ${entry.text}`,
+      )
+      .join("\n");
+  }
+
+  /**
+   * Erase everything this widget stored in the browser (conversation id, transcript,
+   * session token, trigger markers), start a fresh conversation and emit `forget`.
+   * Server-side deletion (the Rasa tracker store) is your backend's job.
+   */
+  forget(): void {
+    const { storageKey } = this.#config;
+    this.#queue.length = 0;
+    this.#teardownTransport();
+    this.#history?.clear();
+    this.#history?.dispose();
+    this.#history = null;
+    this.#historyKey = "";
+    HistoryStore.remove(storageKey);
+    TriggerManager.forget(storageKey);
+    try {
+      localStorage.removeItem(`${storageKey}:sender`);
+      localStorage.removeItem(`${storageKey}:session`);
+    } catch {
+      // ignore
+    }
+    this.#session = null;
+    this.#senderId = "";
+    this.#initialSent = false;
+    this.#resetLog();
+    this.#applyHandoff(null, { announce: false, persist: false });
+    this.#emit({ type: "forget" });
+    this.#applyConfig();
+  }
+
   /* ------------------------------------------------------------------ */
   /* internals                                                           */
   /* ------------------------------------------------------------------ */
 
   #applyConfig(): void {
     const fromAttributes = configFromDataset(this.dataset);
-    this.#config = resolveConfig({ ...fromAttributes, ...(this.#pending ?? {}) });
+    this.#config = resolveConfig({
+      ...(this.#remote ?? {}),
+      ...fromAttributes,
+      ...(this.#pending ?? {}),
+    });
     const config = this.#config;
 
-    this.#senderId = config.senderId ?? this.#loadSenderId();
+    // remote configuration: fetch once, then re-apply with it underneath the local values
+    if (config.configUrl && this.#remoteState === "idle") {
+      this.#remoteState = "loading";
+      void this.#loadRemoteConfig(config.configUrl, config.widgetKey);
+    }
+    // non-English strings live in lazy chunks; re-apply once the pack has arrived
+    if (config.locale && !hasLocale(config.locale) && canLoadLocale(config.locale)) {
+      const requested = config.locale;
+      if (this.#localeRequested !== requested) {
+        this.#localeRequested = requested;
+        void loadLocale(requested).then((pack) => {
+          if (pack && this.isConnected && this.#config.locale === requested) this.#applyConfig();
+        });
+      }
+    }
+
+    if (!config.tokenUrl) this.#session = null;
+    else if (!this.#session) this.#session = this.#readStoredSession();
+    this.#senderId = config.senderId ?? this.#session?.sender ?? this.#loadSenderId();
     this.#teardownTransport();
 
     this.setAttribute("position", config.position);
@@ -323,7 +419,7 @@ export class ChatbotWidgetElement extends HTMLElement {
     this.#applyHandoff(this.#handoff, { announce: false, persist: false });
 
     this.#triggers?.stop();
-    this.#triggers = new TriggerManager(config.storageKey);
+    this.#triggers = new TriggerManager(config.storageKey, config.storageConsent);
     if (config.triggers.length) {
       this.#triggers.start(config.triggers, {
         fire: (trigger, index) => this.#fireTrigger(trigger, index),
@@ -345,7 +441,8 @@ export class ChatbotWidgetElement extends HTMLElement {
         // storage unavailable (private mode, blocked) — fall back to in-memory id
       }
     }
-    const id = uuid();
+    // keep the running conversation when consent arrives mid-session
+    const id = this.#senderId || uuid();
     if (persistSession) {
       try {
         localStorage.setItem(key, id);
@@ -358,25 +455,139 @@ export class ChatbotWidgetElement extends HTMLElement {
 
   /* ---------- transcript persistence & cross-tab sync ---------- */
 
-  #setupHistory(): void {
+  /**
+   * (Re)create the transcript store for the current sender. With `adoptFrom` the
+   * entries of a previous store are carried over (consent granted, or the gateway
+   * assigned a new sender id to a running conversation) instead of loading a snapshot.
+   */
+  #setupHistory(adoptFrom: HistoryStore | null = null): void {
     const config = this.#config;
-    const key = config.persistHistory
-      ? `${config.storageKey}|${this.#senderId}|${config.historyLimit}|${config.historyTtlMs}`
-      : "";
+    const key = [
+      config.storageKey,
+      this.#senderId,
+      config.persistHistory,
+      config.historyLimit,
+      config.historyTtlMs,
+    ].join("|");
     if (key === this.#historyKey) return;
+    const previous = this.#history;
     this.#historyKey = key;
-    this.#history?.dispose();
-    this.#history = null;
-    if (!key) return;
     this.#history = new HistoryStore({
       key: config.storageKey,
       senderId: this.#senderId,
       limit: config.historyLimit,
       ttlMs: config.historyTtlMs,
-      persist: true,
+      persist: config.persistHistory,
       onRemote: (event) => this.#onRemote(event),
     });
+    const carryOver =
+      adoptFrom ?? (previous && previous.senderId === this.#senderId ? previous : null);
+    previous?.dispose();
+    if (carryOver) {
+      // keep what is already on screen (consent granted or sender id reassigned mid-conversation)
+      this.#history.adopt(carryOver.entries, carryOver.handoff);
+      return;
+    }
     this.#restoreHistory();
+  }
+
+  /* ---------- remote configuration & gateway session ---------- */
+
+  async #loadRemoteConfig(configUrl: string, key: string | undefined): Promise<void> {
+    try {
+      const response = await fetch(remoteConfigUrl(configUrl, key), {
+        headers: { Accept: "application/json" },
+        credentials: "omit",
+      });
+      if (!response.ok) throw new Error(`remote config HTTP ${response.status}`);
+      const remote = sanitizeRemoteConfig(await response.json());
+      this.#remote = remote;
+      this.#remoteState = "done";
+      this.#emit({ type: "config-loaded", source: "remote", config: remote });
+      if (this.isConnected) this.#applyConfig();
+    } catch (error) {
+      this.#remoteState = "done";
+      this.#emit({ type: "error", error, context: "config" });
+    }
+  }
+
+  /**
+   * With `tokenUrl`, make sure a valid gateway session exists before talking to the bot.
+   * The sender id comes from the token, so a new token can change the conversation id.
+   */
+  #ensureSession(): Promise<void> {
+    const { tokenUrl } = this.#config;
+    if (!tokenUrl) return Promise.resolve();
+    if (this.#session && this.#session.expiresAt - Date.now() > 60_000) return Promise.resolve();
+    if (this.#sessionPromise) return this.#sessionPromise;
+    this.#sessionPromise = this.#fetchSession(tokenUrl).finally(() => {
+      this.#sessionPromise = null;
+    });
+    return this.#sessionPromise;
+  }
+
+  #readStoredSession(): GatewaySession | null {
+    if (!this.#config.persistSession) return null;
+    try {
+      const raw = localStorage.getItem(`${this.#config.storageKey}:session`);
+      const parsed = raw ? (JSON.parse(raw) as Partial<GatewaySession>) : null;
+      if (
+        parsed &&
+        typeof parsed.token === "string" &&
+        typeof parsed.sender === "string" &&
+        typeof parsed.expiresAt === "number"
+      ) {
+        return parsed as GatewaySession;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  async #fetchSession(tokenUrl: string): Promise<void> {
+    const { widgetKey, storageKey, persistSession } = this.#config;
+    const storage = `${storageKey}:session`;
+    const current = this.#session ?? this.#readStoredSession();
+    const url = new URL(tokenUrl, location.href);
+    if (widgetKey) url.searchParams.set("key", widgetKey);
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        // a still-valid token is refreshed in place, keeping the same sender id
+        ...(current && current.expiresAt > Date.now()
+          ? { Authorization: `Bearer ${current.token}` }
+          : {}),
+      },
+      body: "{}",
+      credentials: "omit",
+    });
+    if (!response.ok) throw new Error(`token HTTP ${response.status}`);
+    const data = (await response.json()) as Partial<GatewaySession>;
+    if (typeof data.token !== "string" || typeof data.sender !== "string") {
+      throw new Error("token response must contain token and sender");
+    }
+    const session: GatewaySession = {
+      token: data.token,
+      sender: data.sender,
+      expiresAt: typeof data.expiresAt === "number" ? data.expiresAt : Date.now() + 600_000,
+    };
+    this.#session = session;
+    if (persistSession) {
+      try {
+        localStorage.setItem(storage, JSON.stringify(session));
+      } catch {
+        // ignore
+      }
+    }
+    if (session.sender !== this.#senderId) {
+      const previous = this.#history;
+      this.#senderId = session.sender;
+      this.#teardownTransport();
+      this.#setupHistory(previous && previous.entries.length ? previous : null);
+    }
+    this.#emit({ type: "session", senderId: session.sender, expiresAt: session.expiresAt });
   }
 
   #restoreHistory(): void {
@@ -424,7 +635,16 @@ export class ChatbotWidgetElement extends HTMLElement {
 
   #ensureTransport(): Transport {
     if (this.#transport) return this.#transport;
-    const transport = createTransport(this.#config, this.#senderId);
+    const config = this.#config.tokenUrl
+      ? {
+          ...this.#config,
+          jwt: async () => {
+            await this.#ensureSession();
+            return this.#session?.token ?? "";
+          },
+        }
+      : this.#config;
+    const transport = createTransport(config, this.#senderId);
     this.#unsubscribe = [
       transport.on("message", (messages) => this.#handleMessages(messages)),
       transport.on("chunk", ({ text }) => this.#handleChunk(text)),

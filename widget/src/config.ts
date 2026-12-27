@@ -1,4 +1,4 @@
-import { isRtlLocale, LOCALES, messagesForLocale } from "./locales";
+import { isRtlLocale, LOCALES, messagesForLocale } from "./locales/index";
 import type { WidgetEvent } from "./types";
 
 export type TransportKind = "rest" | "socketio";
@@ -100,6 +100,26 @@ export interface WidgetConfig {
   jwt?: string | (() => string | Promise<string>);
   /** Extra data sent with every message (REST `metadata`, Socket.IO `customData`). */
   metadata?: Record<string, unknown> | (() => Record<string, unknown>);
+  /**
+   * Gateway endpoint that issues a session token (see `examples/gateway`). When set the
+   * widget fetches and refreshes the token itself, uses the sender id it carries, and
+   * sends it as `Authorization: Bearer`. Overrides `jwt` and `senderId`.
+   */
+  tokenUrl?: string;
+  /**
+   * Remote configuration URL, fetched once on start. `{key}` is replaced with `widgetKey`
+   * (otherwise `?key=` is appended). Remote values sit between the defaults and anything
+   * set on the element, so attributes and `init()` options still win.
+   */
+  configUrl?: string;
+  /** Tenant / site key sent to `configUrl` and `tokenUrl`. */
+  widgetKey?: string;
+  /**
+   * False until the visitor has consented to storage: nothing is written to
+   * localStorage / sessionStorage, the conversation lives in memory only. Flip it to
+   * true after your consent banner is accepted; the running conversation is then persisted.
+   */
+  storageConsent: boolean;
   /** Fixed conversation id. When omitted one is generated (and persisted if enabled). */
   senderId?: string;
   /** Keep the same conversation id across page loads via localStorage. */
@@ -165,6 +185,7 @@ export const DEFAULT_CONFIG: WidgetConfig = {
   socketMetadataKey: "metadata",
   socketUserEvent: "user_uttered",
   socketBotEvent: "bot_uttered",
+  storageConsent: true,
   persistSession: true,
   persistHistory: true,
   historyLimit: 50,
@@ -223,8 +244,48 @@ export function resolveConfig(overrides: PartialWidgetConfig = {}): WidgetConfig
     feedback: { ...DEFAULT_CONFIG.feedback, ...stripUndefined(feedback ?? {}) },
   };
   if (!Array.isArray(resolved.triggers)) resolved.triggers = [];
+  if (!resolved.storageConsent) resolved.persistSession = false;
   if (!resolved.persistSession) resolved.persistHistory = false;
   return resolved;
+}
+
+const REMOTE_BLOCKLIST = new Set(["onEvent", "jwt", "metadata", "configUrl"]);
+
+/**
+ * Keep only plain-data keys a remote configuration may set: no callbacks, and no
+ * second `configUrl` (prevents redirect chains). Unknown keys are dropped.
+ */
+export function sanitizeRemoteConfig(input: unknown): PartialWidgetConfig {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return {};
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+    if (REMOTE_BLOCKLIST.has(key) || typeof value === "function") continue;
+    if (!(key in DEFAULT_CONFIG) && !OPTIONAL_KEYS.has(key)) continue;
+    out[key] = value;
+  }
+  return out as PartialWidgetConfig;
+}
+
+const OPTIONAL_KEYS = new Set([
+  "authToken",
+  "senderId",
+  "initialPayload",
+  "launcherAvatar",
+  "botAvatar",
+  "userAvatar",
+  "primaryColor",
+  "locale",
+  "tokenUrl",
+  "widgetKey",
+]);
+
+/** Build the remote configuration URL for a key. */
+export function remoteConfigUrl(configUrl: string, key: string | undefined): string {
+  if (configUrl.includes("{key}")) return configUrl.replace("{key}", encodeURIComponent(key ?? ""));
+  if (!key) return configUrl;
+  const url = new URL(configUrl, typeof location !== "undefined" ? location.href : undefined);
+  url.searchParams.set("key", key);
+  return url.toString();
 }
 
 function stripUndefined<T extends object>(obj: T): T {

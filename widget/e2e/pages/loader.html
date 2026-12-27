@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; connect-src 'self' http://127.0.0.1:8080; img-src 'self' https: data:; style-src 'self'; require-trusted-types-for 'script'; trusted-types dompurify chatbot-widget-loader"
+    />
+    <title>Loader + gateway test page</title>
+  </head>
+  <body>
+    <h1>Loader test page (strict CSP, no inline script)</h1>
+    <script
+      src="/dist/loader.js"
+      data-widget-key="default"
+      data-config-url="http://127.0.0.1:8080/config/{key}"
+      data-greeting.enabled="false"
+      data-persist-session="false"
+      async
+    ></script>
+  </body>
+</html>

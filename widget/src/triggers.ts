@@ -14,9 +14,13 @@ export class TriggerManager {
   #cleanups: Array<() => void> = [];
   #fired = new Set<number>();
   readonly #storageKey: string;
+  readonly #persist: boolean;
+  /** In-memory record used when storage is off (consent not given). */
+  static #memory = new Set<string>();
 
-  constructor(storageKey: string) {
+  constructor(storageKey: string, persist = true) {
     this.#storageKey = `${storageKey}:trigger:`;
+    this.#persist = persist;
   }
 
   start(triggers: TriggerConfig[], handlers: TriggerHandlers): void {
@@ -71,8 +75,11 @@ export class TriggerManager {
 
   #alreadyFired(trigger: TriggerConfig, index: number): boolean {
     if (trigger.once === false) return false;
+    const key = this.#storageKey + index;
+    if (TriggerManager.#memory.has(key)) return true;
+    if (!this.#persist) return false;
     try {
-      return sessionStorage.getItem(this.#storageKey + index) === "1";
+      return sessionStorage.getItem(key) === "1";
     } catch {
       return false;
     }
@@ -80,8 +87,27 @@ export class TriggerManager {
 
   #remember(trigger: TriggerConfig, index: number): void {
     if (trigger.once === false) return;
+    const key = this.#storageKey + index;
+    TriggerManager.#memory.add(key);
+    if (!this.#persist) return;
     try {
-      sessionStorage.setItem(this.#storageKey + index, "1");
+      sessionStorage.setItem(key, "1");
+    } catch {
+      // ignore
+    }
+  }
+
+  /** Remove every stored "already fired" marker for this widget. */
+  static forget(storageKey: string): void {
+    const prefix = `${storageKey}:trigger:`;
+    for (const key of [...TriggerManager.#memory]) {
+      if (key.startsWith(prefix)) TriggerManager.#memory.delete(key);
+    }
+    try {
+      for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
+        const key = sessionStorage.key(i);
+        if (key?.startsWith(prefix)) sessionStorage.removeItem(key);
+      }
     } catch {
       // ignore
     }

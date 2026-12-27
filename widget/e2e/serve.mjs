@@ -23,6 +23,11 @@ const TYPES = {
 
 createServer((req, res) => {
   const pathname = decodeURIComponent(new URL(req.url, "http://localhost").pathname);
+  if (pathname === "/favicon.ico") {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
   const file = normalize(join(ROOT, pathname === "/" ? "/e2e/pages/es.html" : pathname));
   if (!file.startsWith(ROOT)) {
     res.writeHead(403);

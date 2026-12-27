@@ -22,6 +22,18 @@ export default defineConfig({
       port: 4173,
       reuseExistingServer: !process.env.CI,
     },
+    {
+      command: "node examples/gateway/server.mjs",
+      port: 8080,
+      reuseExistingServer: !process.env.CI,
+      env: {
+        GATEWAY_SECRET: "e2e-secret-e2e-secret-e2e-secret-e2e",
+        TENANTS_FILE: "e2e/tenants.json",
+        RASA_URL: "http://127.0.0.1:5005",
+        PUBLIC_URL: "http://127.0.0.1:8080",
+        PORT: "8080",
+      },
+    },
   ],
   projects: [{ name: "chromium", use: { browserName: "chromium" } }],
 });

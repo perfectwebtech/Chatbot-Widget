@@ -132,3 +132,105 @@ describe("gateway", () => {
     assert.equal(big.status, 413);
   });
 });
+
+describe("multi-tenant gateway", () => {
+  const ACME = "https://acme.example";
+  const multi = createGateway({
+    secret: "fedcba9876543210fedcba9876543210",
+    allowedOrigins: [ORIGIN],
+    publicUrl: "https://chat.example.com/",
+    tenants: {
+      default: {},
+      acme: {
+        rasaUrl: "http://acme-rasa:5005/",
+        allowedOrigins: [ACME],
+        config: { botName: "Acme Bot", primaryColor: "#ff6600" },
+      },
+    },
+    fetch: async (url) =>
+      new Response(JSON.stringify([{ text: `from ${url}` }]), {
+        headers: { "Content-Type": "application/json" },
+      }),
+  });
+  let mserver;
+  let mbase;
+  before(async () => {
+    mserver = createServer((req, res) => multi.handle(req, res));
+    await new Promise((resolve) => mserver.listen(0, "127.0.0.1", resolve));
+    mbase = `http://127.0.0.1:${mserver.address().port}`;
+  });
+  after(() => mserver.close());
+
+  const call = (path, { method = "GET", origin, token, body } = {}) =>
+    fetch(mbase + path, {
+      method,
+      headers: {
+        "Content-Type": "application/json",
+        ...(origin ? { Origin: origin } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+
+  it("serves tenant configuration with gateway URLs filled in, only to its origins", async () => {
+    const res = await call("/config/acme", { origin: ACME });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      serverUrl: "https://chat.example.com/webhooks/rest/webhook",
+      tokenUrl: "https://chat.example.com/token",
+      botName: "Acme Bot",
+      primaryColor: "#ff6600",
+      widgetKey: "acme",
+    });
+    assert.equal((await call("/config/acme", { origin: ORIGIN })).status, 403);
+    assert.equal((await call("/config/nope", { origin: ORIGIN })).status, 404);
+    assert.equal((await call("/config/default", { origin: ORIGIN })).status, 200);
+  });
+
+  it("routes each tenant's messages to its own Rasa and rejects cross-tenant tokens", async () => {
+    const acme = await (await call("/token?key=acme", { method: "POST", origin: ACME })).json();
+    const sent = await call("/webhooks/rest/webhook", {
+      method: "POST",
+      origin: ACME,
+      token: acme.token,
+      body: { message: "hi" },
+    });
+    assert.equal(sent.status, 200);
+    assert.deepEqual(await sent.json(), [
+      { text: "from http://acme-rasa:5005/webhooks/rest/webhook" },
+    ]);
+
+    // the acme token is useless from the default tenant's origin
+    const cross = await call("/webhooks/rest/webhook", {
+      method: "POST",
+      origin: ORIGIN,
+      token: acme.token,
+      body: { message: "hi" },
+    });
+    assert.equal(cross.status, 401);
+
+    // refreshing with another tenant's key mints a new sender instead of reusing it
+    const refreshed = await (
+      await call("/token?key=acme", { method: "POST", origin: ACME, token: acme.token })
+    ).json();
+    assert.equal(refreshed.sender, acme.sender);
+    const other = await (
+      await call("/token", { method: "POST", origin: ORIGIN, token: acme.token })
+    ).json();
+    assert.notEqual(other.sender, acme.sender);
+  });
+
+  it("answers preflights for any tenant origin", async () => {
+    const res = await fetch(`${mbase}/webhooks/rest/webhook`, {
+      method: "OPTIONS",
+      headers: { Origin: ACME, "Access-Control-Request-Method": "POST" },
+    });
+    assert.equal(res.status, 204);
+    assert.equal(res.headers.get("access-control-allow-origin"), ACME);
+    const denied = await fetch(`${mbase}/token`, {
+      method: "OPTIONS",
+      headers: { Origin: "https://evil.example" },
+    });
+    assert.equal(denied.status, 403);
+  });
+});

@@ -1,21 +1,42 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_MESSAGES, resolveConfig, resolveDir } from "../src/config";
-import { format, isRtlLocale, LOCALES, messagesForLocale } from "../src/locales";
+import {
+  AVAILABLE_LOCALES,
+  format,
+  isRtlLocale,
+  loadLocale,
+  LOCALES,
+  messagesForLocale,
+  registerLocale,
+} from "../src/locales/index";
 
 describe("locales", () => {
-  it("every pack defines every key", () => {
+  it("ships English eagerly and every other pack lazily, all with every key", async () => {
+    expect(AVAILABLE_LOCALES).toEqual(["ar", "de", "en", "es", "fr", "hi", "pt"]);
+    expect(Object.keys(LOCALES)).toEqual(["en"]);
+    expect(await loadLocale("xx")).toBeNull();
     const keys = Object.keys(DEFAULT_MESSAGES).sort();
-    for (const [name, pack] of Object.entries(LOCALES)) {
-      expect(Object.keys(pack).sort(), name).toEqual(keys);
-      for (const value of Object.values(pack)) expect(value, name).not.toBe("");
+    for (const code of AVAILABLE_LOCALES) {
+      const pack = await loadLocale(code);
+      expect(pack, code).not.toBeNull();
+      expect(Object.keys(pack!).sort(), code).toEqual(keys);
+      for (const value of Object.values(pack!)) expect(value, code).not.toBe("");
     }
   });
 
-  it("matches on the primary language subtag and falls back to English", () => {
+  it("matches on the primary language subtag and falls back to English", async () => {
+    await loadLocale("de");
+    await loadLocale("pt");
     expect(messagesForLocale("de-AT").send).toBe(LOCALES.de!.send);
     expect(messagesForLocale("pt_BR").send).toBe(LOCALES.pt!.send);
     expect(messagesForLocale("xx")).toBe(LOCALES.en);
     expect(messagesForLocale(undefined)).toBe(LOCALES.en);
+  });
+
+  it("registerLocale adds a custom pack with English fallbacks", () => {
+    registerLocale("nl-BE", { send: "Verzenden" });
+    expect(messagesForLocale("nl").send).toBe("Verzenden");
+    expect(messagesForLocale("nl").open).toBe(LOCALES.en!.open);
   });
 
   it("detects right-to-left languages", () => {
@@ -31,14 +52,16 @@ describe("locales", () => {
     expect(format("{count} unread, {x}", { count: 3 })).toBe("3 unread, {x}");
   });
 
-  it("resolveConfig layers locale pack under explicit messages", () => {
+  it("resolveConfig layers locale pack under explicit messages", async () => {
+    await loadLocale("es");
     const config = resolveConfig({ locale: "es", messages: { send: "Go" } });
     expect(config.messages.send).toBe("Go");
     expect(config.messages.open).toBe(LOCALES.es!.open);
     expect(config.locale).toBe("es");
   });
 
-  it("resolveConfig defaults the locale from <html lang>", () => {
+  it("resolveConfig defaults the locale from <html lang>", async () => {
+    await loadLocale("fr");
     document.documentElement.lang = "fr-CA";
     const config = resolveConfig();
     expect(config.locale).toBe("fr-CA");

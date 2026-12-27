@@ -32,8 +32,10 @@ export interface HistoryStoreOptions {
   limit: number;
   /** A snapshot older than this is discarded on load. 0 disables expiry. */
   ttlMs: number;
-  /** Persist to localStorage. When false the store only syncs across tabs. */
+  /** Persist to localStorage. */
   persist: boolean;
+  /** Mirror changes to other tabs over BroadcastChannel (default: same as `persist`). */
+  sync?: boolean;
   /** Called for changes made by other tabs. */
   onRemote?: (event: HistoryBroadcast) => void;
 }
@@ -51,7 +53,7 @@ export class HistoryStore {
 
   constructor(options: HistoryStoreOptions) {
     this.#options = options;
-    if (typeof BroadcastChannel !== "undefined") {
+    if ((options.sync ?? options.persist) && typeof BroadcastChannel !== "undefined") {
       try {
         this.#channel = new BroadcastChannel(`${options.key}:sync`);
         this.#channel.onmessage = (event: MessageEvent<HistoryBroadcast>) => {
@@ -76,6 +78,18 @@ export class HistoryStore {
 
   get entries(): readonly HistoryEntry[] {
     return this.#entries;
+  }
+
+  get senderId(): string {
+    return this.#options.senderId;
+  }
+
+  /** Take over entries kept in memory by a previous (non-persisted) store and save them. */
+  adopt(entries: readonly HistoryEntry[], handoff: HandoffState | null): void {
+    this.#entries = [...entries];
+    this.#handoff = handoff;
+    this.#trim();
+    this.#write();
   }
 
   get handoff(): HandoffState | null {
@@ -129,6 +143,15 @@ export class HistoryStore {
     this.#handoff = null;
     this.#write();
     this.#post({ type: "clear" });
+  }
+
+  /** Delete the persisted snapshot (used by `forget()`). */
+  static remove(key: string): void {
+    try {
+      localStorage.removeItem(`${key}:history`);
+    } catch {
+      // ignore
+    }
   }
 
   dispose(): void {

@@ -16,7 +16,7 @@ import { configFromDataset, type PartialWidgetConfig } from "./config";
 import { ChatbotWidgetElement } from "./widget";
 
 export { ChatbotWidgetElement } from "./widget";
-export { resolveConfig, DEFAULT_CONFIG, DEFAULT_MESSAGES } from "./config";
+export { resolveConfig, sanitizeRemoteConfig, DEFAULT_CONFIG, DEFAULT_MESSAGES } from "./config";
 export type {
   WidgetConfig,
   PartialWidgetConfig,
@@ -30,7 +30,14 @@ export type * from "./types";
 export { RestTransport, SocketTransport } from "./transport";
 export type { Transport, TransportEvents, SendOptions } from "./transport";
 export { sanitizeHtml, markdownToSafeHtml, isSafeUrl } from "./sanitize";
-export { LOCALES, messagesForLocale, isRtlLocale } from "./locales";
+export {
+  LOCALES,
+  AVAILABLE_LOCALES,
+  loadLocale,
+  registerLocale,
+  messagesForLocale,
+  isRtlLocale,
+} from "./locales/index";
 export type { HistoryEntry } from "./history";
 
 export const version: string = __WIDGET_VERSION__;

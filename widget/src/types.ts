@@ -90,5 +90,8 @@ export type WidgetEvent =
   | { type: "handoff"; state: HandoffState }
   | { type: "trigger"; trigger: import("./config").TriggerConfig; index: number }
   | { type: "history-restored"; count: number }
+  | { type: "config-loaded"; source: "remote"; config: import("./config").PartialWidgetConfig }
+  | { type: "session"; senderId: string; expiresAt?: number }
+  | { type: "forget" }
   | { type: "unread"; count: number }
   | { type: "error"; error: unknown; context?: string };
