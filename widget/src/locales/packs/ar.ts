@@ -27,6 +27,14 @@ const ar: WidgetMessages = {
   liveAgent: "موظف مباشر",
   dismiss: "إغلاق",
   openImage: "فتح الصورة",
+  sessionExpired: "انتهت هذه المحادثة بسبب عدم النشاط.",
+  voiceStart: "إملاء رسالة",
+  voiceStop: "إيقاف الاستماع",
+  attachFile: "إرفاق ملف",
+  uploading: "جارٍ رفع {name}…",
+  uploadFailed: "فشل رفع {name}.",
+  uploadTooLarge: "{name} كبير جدًا (الحد الأقصى {max}).",
+  uploadTypeRejected: "نوع الملف هذا غير مسموح به.",
 };
 
 export default ar;

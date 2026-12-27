@@ -834,6 +834,56 @@ summary:focus-visible {
   justify-content: center;
   flex: 0 0 auto;
 }
+.cw-composer__btn {
+  width: 40px;
+  height: 40px;
+  color: var(--cw-muted);
+  flex: 0 0 auto;
+}
+.cw-composer__btn:hover {
+  background: var(--cw-surface);
+  color: var(--cw-primary);
+}
+.cw-composer__btn[hidden] {
+  display: none;
+}
+.cw-composer__btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.cw-mic--active {
+  color: #e0245e;
+  animation: cw-pulse 1.2s ease-in-out infinite;
+}
+.cw-attachment--user {
+  background: var(--cw-user-bubble);
+  color: var(--cw-user-text);
+  border-color: transparent;
+}
+.cw-attachment--user .cw-attachment__icon {
+  background: rgba(255, 255, 255, 0.2);
+  color: inherit;
+}
+.cw-attachment--pending {
+  opacity: 0.75;
+}
+.cw-attachment--error {
+  text-decoration: line-through;
+}
+.cw-attachment__status {
+  font-size: 11px;
+  opacity: 0.85;
+  display: block;
+}
+@keyframes cw-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
 .cw-send:disabled {
   opacity: 0.5;
   cursor: default;

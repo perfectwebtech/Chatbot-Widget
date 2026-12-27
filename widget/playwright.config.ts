@@ -32,6 +32,7 @@ export default defineConfig({
         RASA_URL: "http://127.0.0.1:5005",
         PUBLIC_URL: "http://127.0.0.1:8080",
         PORT: "8080",
+        UPLOAD_DIR: "test-results/uploads",
       },
     },
   ],

@@ -397,3 +397,37 @@ test("loader + gateway: remote config, token session and forwarding under a stri
   expect(webhookRequest.postDataJSON().sender).toBe(senderId);
   expect(errors).toEqual([]);
 });
+
+test("loader + gateway: file upload goes through the gateway and reaches the bot as a payload", async ({
+  page,
+}) => {
+  await page.goto("/e2e/pages/loader.html");
+  const w = widget(page);
+  await expect(w.locator(".cw-header__title")).toHaveText("Gateway Bot");
+  await w.locator(".cw-launcher").click();
+  // the attach button appears once the remote config (which carries upload.url) is applied
+  const attach = w.locator(".cw-attach");
+  await expect(attach).toBeVisible();
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), attach.click()]);
+  await chooser.setFiles({
+    name: "receipt.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("total: 12.50"),
+  });
+  const chip = w.locator("a.cw-attachment--user");
+  await expect(chip).toHaveAttribute(
+    "href",
+    /^http:\/\/127\.0\.0\.1:8080\/files\/default\/[0-9a-f-]{36}\/receipt\.txt$/,
+  );
+  await expect(chip).toContainText("receipt.txt");
+  // the mock echoes the bot's input: an /upload payload carrying the served URL
+  await expect(w.locator(".cw-bubble--bot").last()).toContainText(
+    /echo: \/upload\{"url":"http:\/\/127\.0\.0\.1:8080\/files\/default\/[0-9a-f-]+\/receipt\.txt","name":"receipt\.txt","type":"text\/plain","size":12\}/,
+  );
+  // and the stored file is downloadable
+  const href = await chip.getAttribute("href");
+  const res = await page.request.get(href!);
+  expect(res.status()).toBe(200);
+  expect(await res.text()).toBe("total: 12.50");
+  expect(res.headers()["content-disposition"]).toMatch(/^attachment/);
+});

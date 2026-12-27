@@ -27,6 +27,14 @@ const hi: WidgetMessages = {
   liveAgent: "लाइव एजेंट",
   dismiss: "बंद करें",
   openImage: "छवि खोलें",
+  sessionExpired: "निष्क्रियता के कारण यह बातचीत समाप्त हो गई।",
+  voiceStart: "संदेश बोलकर लिखें",
+  voiceStop: "सुनना बंद करें",
+  attachFile: "फ़ाइल संलग्न करें",
+  uploading: "{name} अपलोड हो रही है…",
+  uploadFailed: "{name} अपलोड नहीं हो सकी।",
+  uploadTooLarge: "{name} बहुत बड़ी है (अधिकतम {max})।",
+  uploadTypeRejected: "इस प्रकार की फ़ाइल की अनुमति नहीं है।",
 };
 
 export default hi;

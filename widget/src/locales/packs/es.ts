@@ -27,6 +27,14 @@ const es: WidgetMessages = {
   liveAgent: "Agente en vivo",
   dismiss: "Cerrar",
   openImage: "Abrir imagen",
+  sessionExpired: "Esta conversación terminó por inactividad.",
+  voiceStart: "Dictar un mensaje",
+  voiceStop: "Dejar de escuchar",
+  attachFile: "Adjuntar un archivo",
+  uploading: "Subiendo {name}…",
+  uploadFailed: "No se pudo subir {name}.",
+  uploadTooLarge: "{name} es demasiado grande (máx. {max}).",
+  uploadTypeRejected: "Este tipo de archivo no está permitido.",
 };
 
 export default es;

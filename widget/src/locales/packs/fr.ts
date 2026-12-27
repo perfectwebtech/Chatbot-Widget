@@ -27,6 +27,14 @@ const fr: WidgetMessages = {
   liveAgent: "Conseiller en direct",
   dismiss: "Fermer",
   openImage: "Ouvrir l'image",
+  sessionExpired: "Cette conversation s'est terminée après une période d'inactivité.",
+  voiceStart: "Dicter un message",
+  voiceStop: "Arrêter l'écoute",
+  attachFile: "Joindre un fichier",
+  uploading: "Envoi de {name}…",
+  uploadFailed: "L'envoi de {name} a échoué.",
+  uploadTooLarge: "{name} est trop volumineux (max. {max}).",
+  uploadTypeRejected: "Ce type de fichier n'est pas autorisé.",
 };
 
 export default fr;

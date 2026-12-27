@@ -43,6 +43,15 @@ in (set `PUBLIC_URL` to this gateway's public origin), `POST /token?key={key}` m
 bound to the tenant, and the webhook forwards to the tenant's `rasaUrl`. Without a tenants
 file a single `default` tenant uses `RASA_URL` and `ALLOWED_ORIGINS`.
 
+## File uploads
+
+Set `UPLOAD_DIR` to enable `POST /upload` (multipart `file`, token required, rate-limited) and
+`GET /files/{tenant}/{id}/{name}`. Files are stored on local disk under the tenant, served as
+downloads (`Content-Disposition: attachment`, `nosniff`; only common image types keep their MIME
+type) and the tenant config advertises `upload.url`/`upload.maxBytes` so the widget shows the
+attach button automatically. For production, swap the storage for an object store with signed
+URLs and add a virus scan; the handler is a single function.
+
 ## Widget configuration
 
 Zero-code: let the widget do the token dance itself.

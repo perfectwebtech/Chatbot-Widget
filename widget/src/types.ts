@@ -93,5 +93,14 @@ export type WidgetEvent =
   | { type: "config-loaded"; source: "remote"; config: import("./config").PartialWidgetConfig }
   | { type: "session"; senderId: string; expiresAt?: number }
   | { type: "forget" }
+  | { type: "idle"; action: "notice" | "restart" | "clear" }
+  | { type: "voice"; state: "start" | "end" | "error"; transcript?: string }
+  | {
+      type: "upload";
+      state: "start" | "done" | "error";
+      name: string;
+      url?: string;
+      error?: unknown;
+    }
   | { type: "unread"; count: number }
   | { type: "error"; error: unknown; context?: string };

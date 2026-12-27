@@ -1,5 +1,5 @@
 import type { WidgetConfig } from "../config";
-import { h, icon, ICONS } from "../dom";
+import { h, icon, ICONS, type Child } from "../dom";
 import { isSafeUrl, markdownNode } from "../sanitize";
 import type {
   CardData,
@@ -103,11 +103,60 @@ export function feedbackBar(
   return bar;
 }
 
-export function userRow(text: string, config: WidgetConfig): HTMLElement {
+export function userRow(content: string | HTMLElement, config: WidgetConfig): HTMLElement {
+  const bubble =
+    typeof content === "string"
+      ? h("div", { class: "cw-bubble cw-bubble--user", text: content })
+      : content;
   return h("div", { class: "cw-row cw-row--user" }, [
-    h("div", { class: "cw-row__content" }, h("div", { class: "cw-bubble cw-bubble--user", text })),
+    h("div", { class: "cw-row__content" }, bubble),
     avatarNode(config.userAvatar, "user"),
   ]);
+}
+
+/**
+ * A file the user attached. With `url` it links to the file; without one it is the
+ * pending state shown while uploading (`status` text, e.g. "Uploading…").
+ */
+export function attachmentChip(name: string, url: string | null, status?: string): HTMLElement {
+  const children: Child[] = [
+    h("span", { class: "cw-attachment__icon" }, icon(ICONS.file)),
+    h("span", { class: "cw-attachment__title", text: name }),
+    status ? h("span", { class: "cw-attachment__status", text: status }) : null,
+  ];
+  if (url && isSafeUrl(url)) {
+    return h(
+      "a",
+      {
+        class: "cw-attachment cw-attachment--user",
+        href: url,
+        target: "_blank",
+        rel: "noopener noreferrer",
+      },
+      children,
+    );
+  }
+  return h(
+    "span",
+    { class: "cw-attachment cw-attachment--user cw-attachment--pending", "aria-busy": "true" },
+    children,
+  );
+}
+
+/** Does `file` satisfy an `accept` list such as `"image/*,.pdf,application/zip"`? */
+export function matchesAccept(file: { name: string; type: string }, accept: string): boolean {
+  const rules = accept
+    .split(",")
+    .map((rule) => rule.trim().toLowerCase())
+    .filter(Boolean);
+  if (rules.length === 0) return true;
+  const name = file.name.toLowerCase();
+  const type = file.type.toLowerCase();
+  return rules.some((rule) => {
+    if (rule.startsWith(".")) return name.endsWith(rule);
+    if (rule.endsWith("/*")) return type.startsWith(rule.slice(0, -1));
+    return type === rule;
+  });
 }
 
 export function botTextBubble(text: string): HTMLElement {
