@@ -27,6 +27,14 @@ const de: WidgetMessages = {
   liveAgent: "Live-Agent",
   dismiss: "Schließen",
   openImage: "Bild öffnen",
+  sessionExpired: "Diese Unterhaltung wurde wegen Inaktivität beendet.",
+  voiceStart: "Nachricht diktieren",
+  voiceStop: "Zuhören beenden",
+  attachFile: "Datei anhängen",
+  uploading: "{name} wird hochgeladen…",
+  uploadFailed: "{name} konnte nicht hochgeladen werden.",
+  uploadTooLarge: "{name} ist zu groß (max. {max}).",
+  uploadTypeRejected: "Dieser Dateityp ist nicht erlaubt.",
 };
 
 export default de;

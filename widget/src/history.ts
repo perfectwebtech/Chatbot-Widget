@@ -9,6 +9,8 @@ export interface HistoryEntry {
   text?: string;
   /** Full bot message for rich replies. */
   message?: RasaMessage;
+  /** A file the user uploaded. */
+  file?: { url: string; name: string };
 }
 
 export interface HistorySnapshot {

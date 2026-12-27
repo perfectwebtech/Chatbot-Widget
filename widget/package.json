@@ -1,6 +1,6 @@
 {
   "name": "@perfectwebtech/chatbot-widget",
-  "version": "2.0.0-alpha.1",
+  "version": "2.0.0-beta.1",
   "description": "Embeddable, framework-free chat widget for Rasa bots. Ships as a single script tag, renders inside a Shadow DOM, speaks REST, SSE streaming and Socket.IO.",
   "license": "MIT",
   "type": "module",
@@ -23,6 +23,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -p tsconfig.json --noEmit && vite build && vite build --mode iife && vite build --mode loader",
+    "size": "node scripts/size-budget.mjs",
     "preview": "vite preview --port 4173 --strictPort",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint . && prettier --check .",
@@ -30,7 +31,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "e2e": "playwright test",
-    "check": "npm run lint && npm run typecheck && npm run test && npm run test:gateway && npm run build && npm run e2e",
+    "check": "npm run lint && npm run typecheck && npm run test && npm run test:gateway && npm run build && npm run size && npm run e2e",
     "test:gateway": "node --test examples/gateway/gateway.test.mjs"
   },
   "dependencies": {

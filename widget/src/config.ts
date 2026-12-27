@@ -33,6 +33,31 @@ export interface WidgetMessages {
   liveAgent: string;
   dismiss: string;
   openImage: string;
+  sessionExpired: string;
+  voiceStart: string;
+  voiceStop: string;
+  attachFile: string;
+  /** `{name}` placeholder. */
+  uploading: string;
+  /** `{name}` placeholder. */
+  uploadFailed: string;
+  /** `{name}` and `{max}` placeholders. */
+  uploadTooLarge: string;
+  uploadTypeRejected: string;
+}
+
+export interface UploadConfig {
+  /** Multipart endpoint; the file is posted as `file` with the sender id as `sender`. Enables the attach button. */
+  url?: string;
+  /** Reject larger files client-side. */
+  maxBytes: number;
+  /** `accept` list for the file picker, e.g. `"image/*,.pdf"`. Empty allows everything. */
+  accept: string;
+  /**
+   * Message sent to the bot after a successful upload. `{url}`, `{name}`, `{type}` and
+   * `{size}` are replaced with JSON-escaped values from the upload response / file.
+   */
+  payload: string;
 }
 
 export interface FeedbackConfig {
@@ -161,6 +186,19 @@ export interface WidgetConfig {
   unreadBadge: boolean;
   feedback: FeedbackConfig;
   triggers: TriggerConfig[];
+  /**
+   * End the conversation after this much inactivity (ms); 0 disables. Rasa itself only
+   * expires a session on the next message (`session_expiration_time`), so this is the
+   * visible counterpart.
+   */
+  idleTimeoutMs: number;
+  /** What happens on idle timeout: a notice only, `restart` (tells Rasa) or `clear`. */
+  idleAction: "notice" | "restart" | "clear";
+  /** Microphone button that dictates into the composer (Web Speech API, where available). */
+  voiceInput: boolean;
+  /** Send the dictated text as soon as recognition ends instead of leaving it in the composer. */
+  voiceAutoSend: boolean;
+  upload: UploadConfig;
   messages: WidgetMessages;
 
   debug: boolean;
@@ -168,11 +206,12 @@ export interface WidgetConfig {
 }
 
 export type PartialWidgetConfig = Partial<
-  Omit<WidgetConfig, "messages" | "greeting" | "feedback">
+  Omit<WidgetConfig, "messages" | "greeting" | "feedback" | "upload">
 > & {
   messages?: Partial<WidgetMessages>;
   greeting?: Partial<GreetingConfig>;
   feedback?: Partial<FeedbackConfig>;
+  upload?: Partial<UploadConfig>;
 };
 
 export const DEFAULT_MESSAGES: WidgetMessages = LOCALES.en!;
@@ -207,6 +246,15 @@ export const DEFAULT_CONFIG: WidgetConfig = {
   unreadBadge: true,
   feedback: { enabled: false, send: true, intent: "feedback" },
   triggers: [],
+  idleTimeoutMs: 0,
+  idleAction: "notice",
+  voiceInput: false,
+  voiceAutoSend: false,
+  upload: {
+    maxBytes: 10 * 1024 * 1024,
+    accept: "",
+    payload: '/upload{"url":{url},"name":{name},"type":{type},"size":{size}}',
+  },
   messages: DEFAULT_MESSAGES,
   debug: false,
 };
@@ -229,7 +277,7 @@ export function resolveDir(config: Pick<WidgetConfig, "dir" | "locale">): "ltr" 
 
 /** Deep-merge user options over the defaults. */
 export function resolveConfig(overrides: PartialWidgetConfig = {}): WidgetConfig {
-  const { messages, greeting, feedback, ...rest } = overrides;
+  const { messages, greeting, feedback, upload, ...rest } = overrides;
   const locale = rest.locale ?? detectLocale();
   const resolved: WidgetConfig = {
     ...DEFAULT_CONFIG,
@@ -242,6 +290,7 @@ export function resolveConfig(overrides: PartialWidgetConfig = {}): WidgetConfig
     },
     greeting: { ...DEFAULT_CONFIG.greeting, ...stripUndefined(greeting ?? {}) },
     feedback: { ...DEFAULT_CONFIG.feedback, ...stripUndefined(feedback ?? {}) },
+    upload: { ...DEFAULT_CONFIG.upload, ...stripUndefined(upload ?? {}) },
   };
   if (!Array.isArray(resolved.triggers)) resolved.triggers = [];
   if (!resolved.storageConsent) resolved.persistSession = false;

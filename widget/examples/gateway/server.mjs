@@ -22,14 +22,17 @@
  *   RASA_URL            default upstream (http://127.0.0.1:5005), used by tenants without one
  *   ALLOWED_ORIGINS     comma-separated default origins, used by tenants without their own
  *   PUBLIC_URL          this gateway's public origin, used to fill serverUrl/tokenUrl in configs
+ *   UPLOAD_DIR          enable file uploads (POST /upload, GET /files/…) stored under this directory
+ *   MAX_UPLOAD_BYTES    default 10485760 (10 MB)
  *   PORT                default 8080
  *   TOKEN_TTL_SECONDS   default 900
  *   RATE_PER_MINUTE     per sender, default 30; per IP is 4× that
  *   MAX_BODY_BYTES      default 16384
  */
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { createReadStream, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { basename, join, resolve } from "node:path";
 
 const DEFAULT_TENANT = "default";
 
@@ -43,6 +46,10 @@ export function createGateway(options = {}) {
     rasaUrl: stripSlash(options.rasaUrl ?? process.env.RASA_URL ?? "http://127.0.0.1:5005"),
     allowedOrigins: options.allowedOrigins ?? envOrigins,
     publicUrl: options.publicUrl ?? process.env.PUBLIC_URL ?? null,
+    uploadDir: options.uploadDir ?? process.env.UPLOAD_DIR ?? null,
+    maxUploadBytes: Number(
+      options.maxUploadBytes ?? process.env.MAX_UPLOAD_BYTES ?? 10 * 1024 * 1024,
+    ),
     tokenTtlSeconds: Number(options.tokenTtlSeconds ?? process.env.TOKEN_TTL_SECONDS ?? 900),
     ratePerMinute: Number(options.ratePerMinute ?? process.env.RATE_PER_MINUTE ?? 30),
     maxBodyBytes: Number(options.maxBodyBytes ?? process.env.MAX_BODY_BYTES ?? 16384),
@@ -75,6 +82,10 @@ export function createGateway(options = {}) {
     });
   }
   if (tenants.size === 0) throw new Error("at least one tenant is required");
+  if (config.uploadDir) {
+    config.uploadDir = resolve(config.uploadDir);
+    mkdirSync(config.uploadDir, { recursive: true });
+  }
   const allOrigins = new Set([...tenants.values()].flatMap((t) => t.allowedOrigins));
   const tenantFor = (key) => tenants.get(key ?? DEFAULT_TENANT) ?? null;
 
@@ -159,7 +170,7 @@ export function createGateway(options = {}) {
         if (tooLarge) {
           reject(Object.assign(new Error("payload too large"), { status: 413 }));
         } else {
-          resolve(Buffer.concat(chunks).toString("utf8"));
+          resolve(Buffer.concat(chunks));
         }
       });
       req.on("error", reject);
@@ -175,6 +186,42 @@ export function createGateway(options = {}) {
     return `${proto}://${req.headers.host}`;
   }
 
+  function serveFile(req, res, url) {
+    const match = /^\/files\/([\w-]+)\/([0-9a-f-]{36})\/([^/]+)$/.exec(url.pathname);
+    if (!config.uploadDir || !match) return json(res, 404, { error: "not found" });
+    const [, tenantKey, id, encodedName] = match;
+    let decoded;
+    try {
+      decoded = decodeURIComponent(encodedName);
+    } catch {
+      return json(res, 404, { error: "not found" });
+    }
+    const name = safeFileName(decoded);
+    if (name !== decoded) return json(res, 404, { error: "not found" });
+    const dir = join(config.uploadDir, tenantKey, id);
+    const file = join(dir, name);
+    if (!file.startsWith(config.uploadDir)) return json(res, 404, { error: "not found" });
+    let stat;
+    let meta = {};
+    try {
+      stat = statSync(file);
+      meta = JSON.parse(readFileSync(join(dir, ".meta.json"), "utf8"));
+    } catch {
+      return json(res, 404, { error: "not found" });
+    }
+    const type = /^image\/(png|jpe?g|gif|webp)$/.test(meta.type ?? "")
+      ? meta.type
+      : "application/octet-stream";
+    res.writeHead(200, {
+      "Content-Type": type,
+      "Content-Length": stat.size,
+      "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "private, max-age=3600",
+    });
+    createReadStream(file).pipe(res);
+  }
+
   function readBearer(req) {
     const header = req.headers.authorization ?? "";
     return header.startsWith("Bearer ") ? header.slice(7) : null;
@@ -186,6 +233,7 @@ export function createGateway(options = {}) {
     const origin = req.headers.origin;
 
     if (req.method === "GET" && url.pathname === "/health") return json(res, 200, { ok: true });
+    if (req.method === "GET" && url.pathname.startsWith("/files/")) return serveFile(req, res, url);
 
     // Resolve the tenant: from the path (/config/{key}), the query (?key=) or, later, the token.
     const configMatch = /^\/config\/([\w-]+)$/.exec(url.pathname);
@@ -216,11 +264,50 @@ export function createGateway(options = {}) {
       return json(res, 200, {
         serverUrl: `${base}/webhooks/rest/webhook`,
         tokenUrl: `${base}/token`,
+        ...(config.uploadDir
+          ? { upload: { url: `${base}/upload`, maxBytes: config.maxUploadBytes } }
+          : {}),
         ...tenant.config,
         widgetKey: tenant.key,
       });
     }
     if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
+
+    if (url.pathname === "/upload") {
+      if (!config.uploadDir) return json(res, 404, { error: "uploads disabled" });
+      const claims = verifyToken(readBearer(req), origin);
+      if (!claims) return json(res, 401, { error: "invalid or expired token" });
+      tenant = tenantFor(claims.key);
+      if (!cors(req, res, tenant.allowedOrigins)) {
+        return json(res, 403, { error: "origin not allowed" });
+      }
+      if (!allow(`upload:${claims.sub}`, Math.max(1, Math.floor(config.ratePerMinute / 3)))) {
+        return json(res, 429, { error: "too many requests" });
+      }
+      let bytes;
+      try {
+        bytes = await readBody(req, config.maxUploadBytes + 4096);
+      } catch (error) {
+        return json(res, error.status ?? 400, { error: error.message });
+      }
+      const part = parseMultipartFile(req.headers["content-type"] ?? "", bytes);
+      if (!part)
+        return json(res, 400, { error: "multipart/form-data with a `file` part required" });
+      if (part.data.length > config.maxUploadBytes) {
+        return json(res, 413, { error: "file too large" });
+      }
+      const id = randomUUID();
+      const name = safeFileName(part.filename);
+      const dir = join(config.uploadDir, tenant.key, id);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, name), part.data);
+      writeFileSync(
+        join(dir, ".meta.json"),
+        JSON.stringify({ type: part.contentType, sender: claims.sub, uploadedAt: config.now() }),
+      );
+      const fileUrl = `${publicUrl(req)}/files/${tenant.key}/${id}/${encodeURIComponent(name)}`;
+      return json(res, 200, { url: fileUrl, name, size: part.data.length });
+    }
 
     let raw;
     try {
@@ -229,9 +316,9 @@ export function createGateway(options = {}) {
       return json(res, error.status ?? 400, { error: error.message });
     }
     let body = {};
-    if (raw) {
+    if (raw.length) {
       try {
-        body = JSON.parse(raw);
+        body = JSON.parse(raw.toString("utf8"));
       } catch {
         return json(res, 400, { error: "invalid JSON" });
       }
@@ -311,6 +398,46 @@ export function createGateway(options = {}) {
 
 function stripSlash(url) {
   return String(url).replace(/\/$/, "");
+}
+
+/** Keep a user-supplied file name harmless: no paths, no control characters, bounded length. */
+export function safeFileName(input) {
+  const base = basename(String(input ?? "file")).replace(/[\p{Cc}"\\/:*?<>|]/gu, "_");
+  const trimmed = base.replace(/^\.+/, "").slice(0, 120);
+  return trimmed || "file";
+}
+
+/**
+ * Extract the first `file` part of a multipart/form-data body. Dependency-free and
+ * deliberately simple: one file per request, everything buffered.
+ */
+export function parseMultipartFile(contentType, body) {
+  const boundaryMatch = /boundary="?([^";]+)"?/i.exec(contentType);
+  if (!/multipart\/form-data/i.test(contentType) || !boundaryMatch) return null;
+  const boundary = Buffer.from(`--${boundaryMatch[1]}`);
+  let position = body.indexOf(boundary);
+  while (position !== -1) {
+    const start = position + boundary.length;
+    if (body.subarray(start, start + 2).toString() === "--") break;
+    const headerEnd = body.indexOf("\r\n\r\n", start);
+    if (headerEnd === -1) break;
+    const headers = body.subarray(start, headerEnd).toString("utf8");
+    const next = body.indexOf(boundary, headerEnd + 4);
+    if (next === -1) break;
+    const data = body.subarray(headerEnd + 4, next - 2); // strip the CRLF before the boundary
+    const disposition =
+      /content-disposition:[^\n]*;\s*name="([^"]*)"(?:;\s*filename="([^"]*)")?/i.exec(headers);
+    if (disposition && disposition[1] === "file") {
+      const type = /content-type:\s*([^\r\n;]+)/i.exec(headers)?.[1]?.trim();
+      return {
+        filename: disposition[2] ?? "file",
+        contentType: type || "application/octet-stream",
+        data,
+      };
+    }
+    position = next;
+  }
+  return null;
 }
 
 const isMain = process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href;

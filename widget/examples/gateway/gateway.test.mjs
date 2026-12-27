@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createServer } from "node:http";
 import { after, before, describe, it } from "node:test";
 import { createGateway } from "./server.mjs";
@@ -232,5 +235,82 @@ describe("multi-tenant gateway", () => {
       headers: { Origin: "https://evil.example" },
     });
     assert.equal(denied.status, 403);
+  });
+});
+
+describe("file uploads", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cw-uploads-"));
+  const gw = createGateway({
+    secret: "0123456789abcdef0123456789abcdef",
+    allowedOrigins: [ORIGIN],
+    publicUrl: "https://files.example.com",
+    uploadDir: dir,
+    maxUploadBytes: 64,
+    fetch: async () => new Response("[]", { headers: { "Content-Type": "application/json" } }),
+  });
+  let server;
+  let base;
+  before(async () => {
+    server = createServer((req, res) => gw.handle(req, res));
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    base = `http://127.0.0.1:${server.address().port}`;
+  });
+  after(() => {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const upload = async (token, content, name = "../notes.txt", type = "text/plain") => {
+    const form = new FormData();
+    form.append("sender", "ignored");
+    form.append("file", new Blob([content], { type }), name);
+    return fetch(`${base}/upload`, {
+      method: "POST",
+      headers: { Origin: ORIGIN, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: form,
+    });
+  };
+
+  it("advertises the upload endpoint in the tenant config", async () => {
+    const res = await fetch(`${base}/config/default`, { headers: { Origin: ORIGIN } });
+    assert.deepEqual((await res.json()).upload, {
+      url: "https://files.example.com/upload",
+      maxBytes: 64,
+    });
+  });
+
+  it("stores a file for an authenticated sender and serves it back as a download", async () => {
+    assert.equal((await upload(null, "x")).status, 401);
+    const { token } = await (
+      await fetch(`${base}/token`, { method: "POST", headers: { Origin: ORIGIN } })
+    ).json();
+    const res = await upload(token, "hello there");
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.name, "notes.txt"); // path components stripped
+    assert.equal(body.size, 11);
+    assert.match(
+      body.url,
+      /^https:\/\/files\.example\.com\/files\/default\/[0-9a-f-]{36}\/notes\.txt$/,
+    );
+
+    const served = await fetch(body.url.replace("https://files.example.com", base));
+    assert.equal(served.status, 200);
+    assert.equal(served.headers.get("content-type"), "application/octet-stream"); // text is never rendered inline
+    assert.match(served.headers.get("content-disposition"), /^attachment;/);
+    assert.equal(await served.text(), "hello there");
+
+    const id = body.url.split("/")[5];
+    for (const probe of ["..%2F.meta.json", ".meta.json", "..%2F..%2Fnotes.txt"]) {
+      assert.equal((await fetch(`${base}/files/default/${id}/${probe}`)).status, 404, probe);
+    }
+  });
+
+  it("rejects files over the limit", async () => {
+    const { token } = await (
+      await fetch(`${base}/token`, { method: "POST", headers: { Origin: ORIGIN } })
+    ).json();
+    const res = await upload(token, "y".repeat(65));
+    assert.equal(res.status, 413);
   });
 });

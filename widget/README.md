@@ -74,42 +74,45 @@ The ES build code-splits: Chart.js and Socket.IO are loaded only when a chart or
 
 ## Configuration
 
-| Key                                                    | Default                                       | Notes                                                                                                                                        |
-| ------------------------------------------------------ | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `serverUrl`                                            | `http://localhost:5005/webhooks/rest/webhook` | REST webhook URL, or the server origin for Socket.IO                                                                                         |
-| `transport`                                            | `"rest"`                                      | `"rest"` or `"socketio"`                                                                                                                     |
-| `streaming`                                            | `false`                                       | REST only. Sends `?stream=true`; Rasa Pro streams tokens as newline-delimited JSON. Leave off for Rasa OSS                                   |
-| `socketPath`                                           | `/socket.io`                                  | `socketio_path` from `credentials.yml`                                                                                                       |
-| `socketMetadataKey`                                    | `metadata`                                    | `metadata_key` from `credentials.yml` (`customData` for rasa-webchat bots)                                                                   |
-| `socketUserEvent` / `socketBotEvent`                   | `user_uttered` / `bot_uttered`                | `user_message_evt` / `bot_message_evt`                                                                                                       |
-| `authToken`                                            | –                                             | Sent as `?token=`. Rasa does **not** check it on the REST webhook; enforce it at your proxy                                                  |
-| `jwt`                                                  | –                                             | String or (async) function. Sent as `Authorization: Bearer` on REST and as `auth.token` on Socket.IO (checked by Rasa when `jwt_key` is set) |
-| `metadata`                                             | –                                             | Object or function; sent with every message as REST `metadata` / Socket.IO `metadata`                                                        |
-| `senderId`                                             | generated                                     | Conversation id                                                                                                                              |
-| `tokenUrl`                                             | –                                             | Gateway token endpoint (see Security). The widget fetches, stores and refreshes the session token and uses the sender id it carries          |
-| `configUrl` / `widgetKey`                              | –                                             | Fetch remote configuration once on start; `{key}` in the URL is replaced with `widgetKey`. Local attributes and `init()` options still win   |
-| `storageConsent`                                       | `true`                                        | Set `false` until the visitor accepts storage: nothing is written to the browser; `grantConsent()` later persists the running conversation   |
-| `persistSession`                                       | `true`                                        | Keep the sender id in `localStorage` across page loads                                                                                       |
-| `persistHistory`                                       | `true`                                        | Keep the transcript across reloads and mirror it live into other open tabs (BroadcastChannel). Needs `persistSession`                        |
-| `historyLimit` / `historyTtlMs`                        | `50` / 24 h                                   | Transcript size and age limits                                                                                                               |
-| `storageKey`                                           | `chatbot-widget`                              | Prefix for storage keys                                                                                                                      |
-| `requestTimeoutMs`                                     | `30000`                                       | REST request timeout; also the Socket.IO handshake timeout                                                                                   |
-| `initialPayload`                                       | –                                             | Sent silently the first time the chat opens, e.g. `/greet`                                                                                   |
-| `botName`, `launcherAvatar`, `botAvatar`, `userAvatar` |                                               | Branding; avatars fall back to icons                                                                                                         |
-| `greeting`                                             | enabled                                       | `{ enabled, title, text, durationMs }`                                                                                                       |
-| `openOnLoad`                                           | `false`                                       |                                                                                                                                              |
-| `position`                                             | `"right"`                                     | `"right"` or `"left"`                                                                                                                        |
-| `theme`                                                | `"auto"`                                      | `"auto"` follows `prefers-color-scheme`; or `"light"` / `"dark"`                                                                             |
-| `primaryColor`                                         | –                                             | Shortcut for `--cw-primary`                                                                                                                  |
-| `locale`                                               | `<html lang>` → browser                       | BCP 47 tag. Picks the string pack (`en` built in; `es`, `de`, `fr`, `pt`, `hi`, `ar` as lazy chunks), text direction and time format         |
-| `dir`                                                  | `"auto"`                                      | `"ltr"` / `"rtl"`; `auto` follows `locale`                                                                                                   |
-| `showTimestamps`                                       | `false`                                       | `<time>` under every message, formatted for `locale`                                                                                         |
-| `unreadBadge`                                          | `true`                                        | Count replies that arrive while closed on the launcher                                                                                       |
-| `feedback`                                             | disabled                                      | `{ enabled, send, intent }`: thumbs up/down under bot text; `send` posts `/{intent}{"vote":"up"}` silently                                   |
-| `triggers`                                             | `[]`                                          | Proactive rules, see Triggers                                                                                                                |
-| `messages`                                             | from `locale`                                 | Override any UI string                                                                                                                       |
-| `debug`                                                | `false`                                       | Console diagnostics                                                                                                                          |
-| `onEvent`                                              | –                                             | `(event) => void`; see Events                                                                                                                |
+| Key                                                    | Default                                       | Notes                                                                                                                                                                      |
+| ------------------------------------------------------ | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `serverUrl`                                            | `http://localhost:5005/webhooks/rest/webhook` | REST webhook URL, or the server origin for Socket.IO                                                                                                                       |
+| `transport`                                            | `"rest"`                                      | `"rest"` or `"socketio"`                                                                                                                                                   |
+| `streaming`                                            | `false`                                       | REST only. Sends `?stream=true`; Rasa Pro streams tokens as newline-delimited JSON. Leave off for Rasa OSS                                                                 |
+| `socketPath`                                           | `/socket.io`                                  | `socketio_path` from `credentials.yml`                                                                                                                                     |
+| `socketMetadataKey`                                    | `metadata`                                    | `metadata_key` from `credentials.yml` (`customData` for rasa-webchat bots)                                                                                                 |
+| `socketUserEvent` / `socketBotEvent`                   | `user_uttered` / `bot_uttered`                | `user_message_evt` / `bot_message_evt`                                                                                                                                     |
+| `authToken`                                            | –                                             | Sent as `?token=`. Rasa does **not** check it on the REST webhook; enforce it at your proxy                                                                                |
+| `jwt`                                                  | –                                             | String or (async) function. Sent as `Authorization: Bearer` on REST and as `auth.token` on Socket.IO (checked by Rasa when `jwt_key` is set)                               |
+| `metadata`                                             | –                                             | Object or function; sent with every message as REST `metadata` / Socket.IO `metadata`                                                                                      |
+| `senderId`                                             | generated                                     | Conversation id                                                                                                                                                            |
+| `tokenUrl`                                             | –                                             | Gateway token endpoint (see Security). The widget fetches, stores and refreshes the session token and uses the sender id it carries                                        |
+| `configUrl` / `widgetKey`                              | –                                             | Fetch remote configuration once on start; `{key}` in the URL is replaced with `widgetKey`. Local attributes and `init()` options still win                                 |
+| `storageConsent`                                       | `true`                                        | Set `false` until the visitor accepts storage: nothing is written to the browser; `grantConsent()` later persists the running conversation                                 |
+| `persistSession`                                       | `true`                                        | Keep the sender id in `localStorage` across page loads                                                                                                                     |
+| `persistHistory`                                       | `true`                                        | Keep the transcript across reloads and mirror it live into other open tabs (BroadcastChannel). Needs `persistSession`                                                      |
+| `historyLimit` / `historyTtlMs`                        | `50` / 24 h                                   | Transcript size and age limits                                                                                                                                             |
+| `storageKey`                                           | `chatbot-widget`                              | Prefix for storage keys                                                                                                                                                    |
+| `requestTimeoutMs`                                     | `30000`                                       | REST request timeout; also the Socket.IO handshake timeout                                                                                                                 |
+| `initialPayload`                                       | –                                             | Sent silently the first time the chat opens, e.g. `/greet`                                                                                                                 |
+| `botName`, `launcherAvatar`, `botAvatar`, `userAvatar` |                                               | Branding; avatars fall back to icons                                                                                                                                       |
+| `greeting`                                             | enabled                                       | `{ enabled, title, text, durationMs }`                                                                                                                                     |
+| `openOnLoad`                                           | `false`                                       |                                                                                                                                                                            |
+| `position`                                             | `"right"`                                     | `"right"` or `"left"`                                                                                                                                                      |
+| `theme`                                                | `"auto"`                                      | `"auto"` follows `prefers-color-scheme`; or `"light"` / `"dark"`                                                                                                           |
+| `primaryColor`                                         | –                                             | Shortcut for `--cw-primary`                                                                                                                                                |
+| `locale`                                               | `<html lang>` → browser                       | BCP 47 tag. Picks the string pack (`en` built in; `es`, `de`, `fr`, `pt`, `hi`, `ar` as lazy chunks), text direction and time format                                       |
+| `dir`                                                  | `"auto"`                                      | `"ltr"` / `"rtl"`; `auto` follows `locale`                                                                                                                                 |
+| `showTimestamps`                                       | `false`                                       | `<time>` under every message, formatted for `locale`                                                                                                                       |
+| `unreadBadge`                                          | `true`                                        | Count replies that arrive while closed on the launcher                                                                                                                     |
+| `feedback`                                             | disabled                                      | `{ enabled, send, intent }`: thumbs up/down under bot text; `send` posts `/{intent}{"vote":"up"}` silently                                                                 |
+| `triggers`                                             | `[]`                                          | Proactive rules, see Triggers                                                                                                                                              |
+| `idleTimeoutMs` / `idleAction`                         | `0` / `notice`                                | End the conversation after inactivity: show a notice, `restart` (tells Rasa) or `clear`. Emits `idle`                                                                      |
+| `voiceInput` / `voiceAutoSend`                         | `false`                                       | Microphone button that dictates into the composer (Web Speech API; hidden where unsupported). Auto-send sends when dictation ends                                          |
+| `upload`                                               | disabled                                      | `{ url, maxBytes, accept, payload }`: attach button that posts the file to `url` (multipart `file` + `sender`, bearer token when available) and sends `payload` to the bot |
+| `messages`                                             | from `locale`                                 | Override any UI string                                                                                                                                                     |
+| `debug`                                                | `false`                                       | Console diagnostics                                                                                                                                                        |
+| `onEvent`                                              | –                                             | `(event) => void`; see Events                                                                                                                                              |
 
 ## Theming
 
@@ -149,6 +152,7 @@ widget.config = { ...widget.config, theme: "dark" }; // reconfigure live
 widget.grantConsent(); // allow storage from now on (storageConsent: true)
 widget.exportTranscript(); // JSON string; exportTranscript("text") for plain text
 widget.forget(); // erase everything stored in the browser and start a new conversation
+widget.sendFile(file); // upload a File (requires upload.url) and tell the bot
 widget.senderId;
 widget.open;
 widget.unreadCount;
@@ -191,6 +195,22 @@ re-renders it (without re-sending `initialPayload` or re-prompting for location)
 tab mirrors new messages, clears and handoff changes live through a `BroadcastChannel`. Turn it
 off for shared kiosks or when the transcript contains data that must not stay in the browser.
 
+## File uploads, voice and idle sessions
+
+- **Uploads**: set `upload.url` to a multipart endpoint that returns `{ "url": "https://…", "name": "…" }`
+  (the gateway example provides one when `UPLOAD_DIR` is set and advertises it through remote
+  config). The file is shown as a chip in the transcript and the bot receives
+  `/upload{"url":…,"name":…,"type":…,"size":…}` by default, so a Rasa intent or action can fetch
+  the file from the URL. `maxBytes` and `accept` are checked client-side first; `sendFile(file)` is
+  the programmatic entry point for drag-and-drop or paste.
+- **Voice**: `voiceInput: true` shows a microphone button in browsers that implement the Web
+  Speech API (Chrome, Edge, Safari). The transcript is dictated into the composer in the widget's
+  locale; `voiceAutoSend` sends it as soon as recognition ends. Emits `voice` events.
+- **Idle sessions**: Rasa only expires a session on the next message (`session_expiration_time`);
+  `idleTimeoutMs` adds the visible counterpart. After the timeout the widget shows a notice and,
+  with `idleAction: "restart"`, sends `/restart` so the next message starts a fresh session, or
+  clears the transcript with `"clear"`.
+
 ## Human handoff
 
 Send this from a custom action (or `pattern_human_handoff` in Rasa Pro) when an agent takes over:
@@ -232,7 +252,8 @@ init({
 
 `onEvent` and DOM events (`chatbot-widget:<type>`, bubbling and composed) fire for
 `ready`, `open`, `close`, `message-sent`, `message-received`, `restart`, `clear`, `feedback`,
-`handoff`, `trigger`, `history-restored`, `unread`, `config-loaded`, `session`, `forget`, `error`.
+`handoff`, `trigger`, `history-restored`, `unread`, `config-loaded`, `session`, `forget`, `idle`,
+`voice`, `upload`, `error`.
 
 Forward them to your analytics with one listener, e.g. for GA4 / Google Tag Manager:
 
@@ -334,7 +355,8 @@ npm test             # unit tests (vitest + jsdom)
 npm run test:gateway # auth gateway example (node:test)
 npm run e2e          # Playwright against the mock server; set PLAYWRIGHT_CHROMIUM_PATH to reuse a local Chromium
 npm run build        # dist/chatbot-widget.es.js (+chunks), dist/chatbot-widget.iife.js, dist/loader.js
-npm run check        # lint + typecheck + test + build + e2e
+npm run size         # gzip sizes against the budget in scripts/size-budget.mjs (CI fails when exceeded)
+npm run check        # lint + typecheck + test + build + size + e2e
 ```
 
-Bundle sizes (gzip): loader ≈ 0.5 kB, core ES ≈ 52 kB, locale chunks ≈ 0.6 kB each (lazy), Chart.js chunk ≈ 82 kB (lazy), Socket.IO chunk ≈ 19 kB (lazy), all-in-one IIFE ≈ 134 kB.
+Bundle sizes (gzip): loader ≈ 0.5 kB, core ES ≈ 55 kB, locale chunks ≈ 0.6 kB each (lazy), Chart.js chunk ≈ 82 kB (lazy), Socket.IO chunk ≈ 19 kB (lazy), all-in-one IIFE ≈ 137 kB. See [CHANGELOG.md](CHANGELOG.md) for release notes.

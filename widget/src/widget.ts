@@ -12,9 +12,11 @@ import { h, icon, ICONS, uuid } from "./dom";
 import { HistoryStore, type HistoryBroadcast, type HistoryEntry } from "./history";
 import { canLoadLocale, format, hasLocale, loadLocale } from "./locales/index";
 import {
+  attachmentChip,
   botRow,
   botTextBubble,
   feedbackBar,
+  matchesAccept,
   renderMessage,
   systemRow,
   timeNode,
@@ -27,6 +29,35 @@ import styles from "./styles.css?inline";
 import { createTransport, type Transport } from "./transport";
 import { TriggerManager } from "./triggers";
 import type { FeedbackVote, HandoffState, RasaMessage, WidgetEvent } from "./types";
+
+/** Minimal Web Speech API surface (Chrome/Edge/Safari expose it, sometimes prefixed). */
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onend: (() => void) | null;
+  onerror: ((event: { error?: string }) => void) | null;
+  start(): void;
+  stop(): void;
+  abort(): void;
+}
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
+function speechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === "undefined") return null;
+  const w = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+}
+
+function humanSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${Math.round(bytes / (1024 * 1024))} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} kB`;
+  return `${bytes} B`;
+}
 
 /** Token issued by the auth gateway (`tokenUrl`). */
 interface GatewaySession {
@@ -88,6 +119,8 @@ export class ChatbotWidgetElement extends HTMLElement {
   #session: GatewaySession | null = null;
   #sessionPromise: Promise<void> | null = null;
   #localeRequested: string | null = null;
+  #idleTimer: ReturnType<typeof setTimeout> | null = null;
+  #recognition: SpeechRecognitionLike | null = null;
 
   // shell references
   #launcher!: HTMLButtonElement;
@@ -96,6 +129,9 @@ export class ChatbotWidgetElement extends HTMLElement {
   #log!: HTMLElement;
   #input!: HTMLTextAreaElement;
   #sendBtn!: HTMLButtonElement;
+  #micBtn!: HTMLButtonElement;
+  #attachBtn!: HTMLButtonElement;
+  #fileInput!: HTMLInputElement;
   #typing!: HTMLElement;
   #greeting!: HTMLElement;
   #banner!: HTMLElement;
@@ -155,6 +191,8 @@ export class ChatbotWidgetElement extends HTMLElement {
 
   disconnectedCallback(): void {
     this.#teardownTransport();
+    this.#recognition?.abort();
+    if (this.#idleTimer) clearTimeout(this.#idleTimer);
     this.#triggers?.stop();
     this.#history?.dispose();
     this.#history = null;
@@ -213,8 +251,84 @@ export class ChatbotWidgetElement extends HTMLElement {
       this.#record({ id: uuid(), role: "user", ts, text: displayText });
     }
     this.#emit({ type: "message-sent", text: displayText, payload: text });
+    this.#touchIdle();
     this.#queue.push(text);
     if (!this.#busy) await this.#drain();
+  }
+
+  /** Upload a file to `upload.url`, show it as the user's message and tell the bot. */
+  async sendFile(file: File): Promise<void> {
+    const { upload, messages } = this.#config;
+    if (!upload.url) throw new Error("upload.url is not configured");
+    const name = file.name || "file";
+    if (upload.maxBytes > 0 && file.size > upload.maxBytes) {
+      this.#appendBotText(
+        format(messages.uploadTooLarge, { name, max: humanSize(upload.maxBytes) }),
+      );
+      return;
+    }
+    if (upload.accept && !matchesAccept(file, upload.accept)) {
+      this.#appendBotText(messages.uploadTypeRejected);
+      return;
+    }
+    this.#clearTransient();
+    // Fetching the gateway session first: a new sender id re-renders the log from history,
+    // which would drop a pending chip that is not recorded yet.
+    try {
+      await this.#ensureSession();
+    } catch (error) {
+      this.#appendBotText(format(messages.uploadFailed, { name }));
+      this.#emit({ type: "upload", state: "error", name, error });
+      this.#emit({ type: "error", error, context: "upload" });
+      return;
+    }
+    const chip = attachmentChip(name, null, messages.uploading.replace("{name}", name));
+    const ts = Date.now();
+    this.#append(this.#stamp(userRow(chip, this.#config), ts));
+    this.#emit({ type: "upload", state: "start", name });
+    this.#touchIdle();
+    try {
+      const form = new FormData();
+      form.append("file", file, name);
+      form.append("sender", this.#senderId);
+      const token = await this.#bearerToken();
+      const response = await fetch(upload.url, {
+        method: "POST",
+        body: form,
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        credentials: "omit",
+      });
+      if (!response.ok) throw new Error(`upload HTTP ${response.status}`);
+      const data = (await response.json()) as { url?: unknown; name?: unknown };
+      if (!isSafeUrl(data.url)) throw new Error("upload response has no usable url");
+      const url = data.url as string;
+      const finalName = typeof data.name === "string" && data.name ? data.name : name;
+      chip.replaceWith(attachmentChip(finalName, url));
+      this.#record({
+        id: uuid(),
+        role: "user",
+        ts,
+        text: finalName,
+        file: { url, name: finalName },
+      });
+      this.#emit({ type: "upload", state: "done", name: finalName, url });
+      const values: Record<string, string> = {
+        url: JSON.stringify(url),
+        name: JSON.stringify(finalName),
+        type: JSON.stringify(file.type || "application/octet-stream"),
+        size: JSON.stringify(file.size),
+      };
+      const payload = upload.payload.replace(/\{(url|name|type|size)\}/g, (_, key: string) =>
+        String(values[key]),
+      );
+      await this.send(payload, "");
+    } catch (error) {
+      chip.classList.add("cw-attachment--error");
+      chip.querySelector(".cw-attachment__status")?.remove();
+      this.#appendBotText(format(messages.uploadFailed, { name }));
+      this.#emit({ type: "upload", state: "error", name, error });
+      this.#emit({ type: "error", error, context: "upload" });
+    }
   }
 
   async #drain(): Promise<void> {
@@ -316,6 +430,7 @@ export class ChatbotWidgetElement extends HTMLElement {
   forget(): void {
     const { storageKey } = this.#config;
     this.#queue.length = 0;
+    this.#recognition?.abort();
     this.#teardownTransport();
     this.#history?.clear();
     this.#history?.dispose();
@@ -414,6 +529,14 @@ export class ChatbotWidgetElement extends HTMLElement {
     const showGreeting = config.greeting.enabled && !config.openOnLoad && !this.#open;
     this.#greeting.hidden = !showGreeting;
     if (showGreeting) this.#scheduleGreetingHide();
+
+    this.#micBtn.hidden = !(config.voiceInput && speechRecognitionCtor());
+    this.#micBtn.setAttribute("aria-label", messages.voiceStart);
+    this.#attachBtn.hidden = !config.upload.url;
+    this.#attachBtn.setAttribute("aria-label", messages.attachFile);
+    this.#fileInput.setAttribute("aria-label", messages.attachFile);
+    this.#fileInput.accept = config.upload.accept;
+    this.#touchIdle();
 
     this.#setupHistory();
     this.#applyHandoff(this.#handoff, { announce: false, persist: false });
@@ -526,6 +649,17 @@ export class ChatbotWidgetElement extends HTMLElement {
     return this.#sessionPromise;
   }
 
+  /** The bearer token for direct requests (uploads): gateway session or `jwt` option. */
+  async #bearerToken(): Promise<string | null> {
+    if (this.#config.tokenUrl) {
+      await this.#ensureSession();
+      return this.#session?.token ?? null;
+    }
+    const { jwt } = this.#config;
+    const resolved = typeof jwt === "function" ? await jwt() : jwt;
+    return resolved || null;
+  }
+
   #readStoredSession(): GatewaySession | null {
     if (!this.#config.persistSession) return null;
     try {
@@ -607,7 +741,12 @@ export class ChatbotWidgetElement extends HTMLElement {
 
   #renderEntry(entry: HistoryEntry, replay: boolean): void {
     if (entry.role === "user") {
-      if (entry.text) this.#append(this.#stamp(userRow(entry.text, this.#config), entry.ts));
+      if (entry.file && isSafeUrl(entry.file.url)) {
+        const chip = attachmentChip(entry.file.name, entry.file.url);
+        this.#append(this.#stamp(userRow(chip, this.#config), entry.ts));
+      } else if (entry.text) {
+        this.#append(this.#stamp(userRow(entry.text, this.#config), entry.ts));
+      }
       return;
     }
     const message = entry.message ?? (entry.text !== undefined ? { text: entry.text } : null);
@@ -731,7 +870,77 @@ export class ChatbotWidgetElement extends HTMLElement {
     }
     this.#emit({ type: "message-received", messages });
     this.#bumpUnread(visible);
+    this.#touchIdle();
     if (this.#open) this.#input.focus();
+  }
+
+  /* ---------- idle timeout ---------- */
+
+  /** Restart the inactivity timer; it only runs while the log has messages. */
+  #touchIdle(): void {
+    if (this.#idleTimer) clearTimeout(this.#idleTimer);
+    this.#idleTimer = null;
+    const { idleTimeoutMs } = this.#config;
+    if (idleTimeoutMs <= 0 || !this.#log.querySelector(".cw-row--user, .cw-row--bot")) return;
+    this.#idleTimer = setTimeout(() => void this.#onIdle(), idleTimeoutMs);
+  }
+
+  async #onIdle(): Promise<void> {
+    this.#idleTimer = null;
+    const { idleAction, messages } = this.#config;
+    this.#emit({ type: "idle", action: idleAction });
+    if (idleAction === "restart") await this.restart();
+    else if (idleAction === "clear") this.clear();
+    this.#append(systemRow(messages.sessionExpired));
+  }
+
+  /* ---------- voice input ---------- */
+
+  #toggleVoice(): void {
+    if (this.#recognition) {
+      this.#recognition.stop();
+      return;
+    }
+    const Ctor = speechRecognitionCtor();
+    if (!Ctor) return;
+    const recognition = new Ctor();
+    recognition.lang = this.#config.locale ?? "en";
+    recognition.interimResults = true;
+    recognition.continuous = false;
+    const base = this.#input.value.trim();
+    recognition.onresult = (event) => {
+      let transcript = "";
+      for (let i = 0; i < event.results.length; i += 1) {
+        transcript += event.results[i]?.[0]?.transcript ?? "";
+      }
+      this.#input.value = base ? `${base} ${transcript}` : transcript;
+      this.#autosize();
+    };
+    recognition.onerror = (event) => {
+      this.#emit({ type: "voice", state: "error", transcript: event.error });
+    };
+    recognition.onend = () => {
+      this.#recognition = null;
+      this.#micBtn.setAttribute("aria-pressed", "false");
+      this.#micBtn.setAttribute("aria-label", this.#config.messages.voiceStart);
+      this.#micBtn.classList.remove("cw-mic--active");
+      this.#emit({ type: "voice", state: "end", transcript: this.#input.value });
+      if (this.#config.voiceAutoSend && this.#input.value.trim()) this.#submit();
+      else this.#input.focus();
+    };
+    this.#recognition = recognition;
+    this.#micBtn.setAttribute("aria-pressed", "true");
+    this.#micBtn.setAttribute("aria-label", this.#config.messages.voiceStop);
+    this.#micBtn.classList.add("cw-mic--active");
+    this.#emit({ type: "voice", state: "start" });
+    try {
+      recognition.start();
+    } catch (error) {
+      this.#recognition = null;
+      this.#micBtn.classList.remove("cw-mic--active");
+      this.#micBtn.setAttribute("aria-pressed", "false");
+      this.#emit({ type: "error", error, context: "voice" });
+    }
   }
 
   /** Render one bot message; returns whether anything visible was added. */
@@ -798,6 +1007,10 @@ export class ChatbotWidgetElement extends HTMLElement {
     if (feedback.send) {
       void this.send(`/${feedback.intent}${JSON.stringify({ vote })}`, "");
     }
+  }
+
+  #appendBotText(text: string): void {
+    this.#append(botRow(botTextBubble(text), this.#renderContext().config));
   }
 
   #appendFallback(retryPayload?: string): void {
@@ -934,6 +1147,8 @@ export class ChatbotWidgetElement extends HTMLElement {
   #resetLog(): void {
     this.#log.replaceChildren(this.#typing);
     this.#hideTyping();
+    if (this.#idleTimer) clearTimeout(this.#idleTimer);
+    this.#idleTimer = null;
     this.#streamBubble = null;
     this.#streamText = "";
     this.#lastStreamedText = null;
@@ -962,6 +1177,8 @@ export class ChatbotWidgetElement extends HTMLElement {
   #setInputDisabled(disabled: boolean): void {
     this.#input.disabled = disabled;
     this.#sendBtn.disabled = disabled || this.#busy;
+    this.#micBtn.disabled = disabled;
+    this.#attachBtn.disabled = disabled;
     if (!disabled && this.#open) this.#input.focus();
   }
 
@@ -1086,7 +1303,41 @@ export class ChatbotWidgetElement extends HTMLElement {
     this.#input.addEventListener("input", () => this.#autosize());
     this.#sendBtn = h("button", { class: "cw-send", type: "button" }, icon(ICONS.send));
     this.#sendBtn.addEventListener("click", () => this.#submit());
-    const composer = h("div", { class: "cw-composer" }, [this.#input, this.#sendBtn]);
+    this.#fileInput = h("input", {
+      type: "file",
+      class: "cw-sr-only",
+      tabindex: "-1",
+      "aria-hidden": "true",
+    });
+    this.#fileInput.addEventListener("change", () => {
+      const file = this.#fileInput.files?.[0];
+      this.#fileInput.value = "";
+      if (file) void this.sendFile(file);
+    });
+    this.#attachBtn = h(
+      "button",
+      { class: "cw-iconbtn cw-composer__btn cw-attach", type: "button", hidden: true },
+      icon(ICONS.attach),
+    );
+    this.#attachBtn.addEventListener("click", () => this.#fileInput.click());
+    this.#micBtn = h(
+      "button",
+      {
+        class: "cw-iconbtn cw-composer__btn cw-mic",
+        type: "button",
+        hidden: true,
+        "aria-pressed": "false",
+      },
+      icon(ICONS.mic),
+    );
+    this.#micBtn.addEventListener("click", () => this.#toggleVoice());
+    const composer = h("div", { class: "cw-composer" }, [
+      this.#attachBtn,
+      this.#fileInput,
+      this.#input,
+      this.#micBtn,
+      this.#sendBtn,
+    ]);
 
     this.#modalBody = h("div", { class: "cw-modal__body" });
     const modalClose = h(
