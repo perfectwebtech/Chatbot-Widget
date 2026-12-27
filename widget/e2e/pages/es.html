@@ -37,6 +37,12 @@
         debug: true,
       };
       if (params.get("locale")) config.locale = params.get("locale");
+      if (params.get("transport") === "socketio") {
+        config.transport = "socketio";
+        config.serverUrl = "http://127.0.0.1:5005";
+        config.jwt = "jwt-socket";
+        config.metadata = { page: "es" };
+      }
       if (params.get("triggers")) config.triggers = JSON.parse(params.get("triggers"));
       window.events = [];
       config.onEvent = (event) => window.events.push(event);

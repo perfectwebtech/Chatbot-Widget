@@ -164,7 +164,13 @@ function renderImage(url: unknown, ctx: RenderContext): HTMLElement | null {
   const img = h("img", { class: "cw-image", src: safeUrl, alt: "", loading: "lazy" });
   const link = h(
     "a",
-    { class: "cw-image-link", href: safeUrl, target: "_blank", rel: "noopener noreferrer" },
+    {
+      class: "cw-image-link",
+      href: safeUrl,
+      target: "_blank",
+      rel: "noopener noreferrer",
+      "aria-label": ctx.config.messages.openImage,
+    },
     img,
   );
   return h("div", { class: "cw-card cw-card--image" }, link);

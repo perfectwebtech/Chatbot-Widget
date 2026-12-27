@@ -289,3 +289,54 @@ test("proactive trigger shows a greeting and counts the reply as unread", async 
   await page.waitForTimeout(600);
   await expect(w.locator(".cw-greeting")).toBeHidden();
 });
+
+test.describe("Socket.IO transport", () => {
+  test("handshakes, normalises channel payloads, and streams with echo de-duplication", async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.goto("/e2e/pages/es.html?transport=socketio");
+    const w = widget(page);
+    await openAndSend(page, "hello");
+    await expect(w.locator(".cw-bubble--bot").first()).toContainText("Hello there");
+    await expect(w.locator(".cw-banner")).toBeHidden();
+
+    // quick_replies → chips, image attachment → image
+    await openAndSend(page, "buttons");
+    await expect(w.locator(".cw-chip")).toHaveCount(2);
+    await openAndSend(page, "image");
+    await expect(w.locator(".cw-image")).toHaveCount(1);
+
+    // stream_chunk/stream_end followed by the Rasa 3.18–3.20 duplicate bot_uttered
+    await openAndSend(page, "stream");
+    await expect(w.locator(".cw-bubble--bot").last()).toContainText("Anything else?");
+    const texts = await w.locator(".cw-bubble--bot").allTextContents();
+    expect(texts.filter((t) => t.includes("Streaming tokens one by one."))).toHaveLength(1);
+    await expect(w.locator(".cw-chip")).toHaveText(["More"]);
+    expect(errors).toEqual([]);
+  });
+
+  test("passes the JWT in the handshake auth and metadata on every message", async ({ page }) => {
+    await page.goto("/e2e/pages/es.html?transport=socketio");
+    const w = widget(page);
+    const seen = page.waitForEvent("console", (m) => m.text().includes("Unknown custom payload"));
+    await openAndSend(page, "echo");
+    await seen;
+    const events = await page.evaluate(() =>
+      (
+        window as unknown as {
+          events: Array<{ type: string; messages?: Array<{ custom?: unknown }> }>;
+        }
+      ).events
+        .filter((e) => e.type === "message-received")
+        .map((e) => e.messages?.[0]?.custom),
+    );
+    expect(events.at(-1)).toEqual({
+      payload: "__echo",
+      auth: "jwt-socket",
+      metadata: { page: "es" },
+    });
+    await expect(w.locator(".cw-bubble--user").last()).toHaveText("echo");
+  });
+});

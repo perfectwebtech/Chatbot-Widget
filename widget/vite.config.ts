@@ -20,7 +20,7 @@ export default defineConfig(({ mode }) => {
     },
     plugins: iife
       ? []
-      : [dts({ rollupTypes: true, tsconfigPath: "./tsconfig.json", include: ["src"] })],
+      : [dts({ bundleTypes: true, tsconfigPath: "./tsconfig.json", include: ["src"] })],
     build: {
       target: "es2020",
       sourcemap: true,

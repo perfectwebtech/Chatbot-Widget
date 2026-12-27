@@ -17,12 +17,17 @@ export function isSafeUrl(url: unknown): boolean {
   }
 }
 
-let hooksInstalled = false;
+let purify: typeof DOMPurify | null = null;
 
-function installHooks(): void {
-  if (hooksInstalled) return;
-  hooksInstalled = true;
-  DOMPurify.addHook("afterSanitizeAttributes", (node) => {
+/**
+ * A DOMPurify instance bound to the current window. Created on first use so it
+ * sees the page's Trusted Types factory (DOMPurify reads `window.trustedTypes`
+ * when the instance is created).
+ */
+function getPurify(): typeof DOMPurify {
+  if (purify) return purify;
+  purify = DOMPurify(window);
+  purify.addHook("afterSanitizeAttributes", (node) => {
     if (node.tagName === "A") {
       const href = node.getAttribute("href");
       if (href && !isSafeUrl(href) && !href.startsWith("#")) node.removeAttribute("href");
@@ -35,6 +40,7 @@ function installHooks(): void {
       node.remove();
     }
   });
+  return purify;
 }
 
 const SANITIZE_OPTIONS: PurifyConfig = {
@@ -60,10 +66,32 @@ const SANITIZE_OPTIONS: PurifyConfig = {
   ADD_ATTR: ["target"],
 };
 
-/** Sanitise an HTML string for insertion with innerHTML. */
+interface TrustedTypesWindow {
+  trustedTypes?: { createPolicy?: unknown };
+}
+
+/** True when the page enforces Trusted Types; DOMPurify then returns `TrustedHTML`. */
+function trustedTypesAvailable(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof (window as TrustedTypesWindow).trustedTypes?.createPolicy === "function"
+  );
+}
+
+/**
+ * Sanitise an HTML string for insertion with innerHTML.
+ *
+ * Under a `require-trusted-types-for 'script'` CSP the result is a `TrustedHTML`
+ * object from DOMPurify's own policy (allow it with `trusted-types dompurify`);
+ * otherwise a plain string. Both can be assigned to `innerHTML`.
+ */
 export function sanitizeHtml(html: string): string {
-  installHooks();
-  return String(DOMPurify.sanitize(html ?? "", SANITIZE_OPTIONS));
+  const clean = getPurify().sanitize(html ?? "", {
+    ...SANITIZE_OPTIONS,
+    RETURN_TRUSTED_TYPE: trustedTypesAvailable(),
+  });
+  // A TrustedHTML object is kept as is (innerHTML accepts it); otherwise this is a string.
+  return clean as unknown as string;
 }
 
 /** Convert Markdown (GFM) to sanitised HTML. */

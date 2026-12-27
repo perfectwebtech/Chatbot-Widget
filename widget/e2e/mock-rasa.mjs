@@ -5,6 +5,7 @@
  *   node e2e/mock-rasa.mjs            # listens on 127.0.0.1:5005
  */
 import { createServer } from "node:http";
+import { Server as SocketServer } from "socket.io";
 
 const PORT = Number(process.env.MOCK_RASA_PORT ?? 5005);
 
@@ -241,6 +242,62 @@ const server = createServer(async (req, res) => {
 
   res.writeHead(200, { "Content-Type": "application/json" });
   res.end(JSON.stringify(out.map((item) => ({ recipient_id: sender, ...item }))));
+});
+
+/* ---------- Socket.IO channel (Rasa `socketio` connector shape) ---------- */
+const io = new SocketServer(server, {
+  path: "/socket.io",
+  cors: { origin: "*", methods: ["GET", "POST"] },
+});
+io.on("connection", (socket) => {
+  const token = socket.handshake.auth?.token ?? null;
+  socket.on("session_request", (data) => {
+    const sessionId = data?.session_id || `anon-${socket.id}`;
+    socket.emit("session_confirm", sessionId);
+  });
+  socket.on("user_uttered", async (data) => {
+    const message = String(data?.message ?? "");
+    const sessionId = data?.session_id;
+    if (message === "echo") {
+      socket.emit("bot_uttered", {
+        recipient_id: sessionId,
+        custom: { payload: "__echo", auth: token, metadata: data?.metadata ?? null },
+      });
+      return;
+    }
+    if (message === "stream") {
+      // Rasa Pro ≥ 3.17: stream events, then (3.18–3.20) the assembled text again
+      socket.emit("stream_start", {});
+      const tokens = ["Streaming ", "tokens ", "**one** ", "by ", "one."];
+      for (const text of tokens) {
+        socket.emit("stream_chunk", { text });
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      socket.emit("stream_end", {});
+      socket.emit("bot_uttered", { recipient_id: sessionId, text: tokens.join("") });
+      socket.emit("bot_uttered", {
+        recipient_id: sessionId,
+        text: "Anything else?",
+        quick_replies: [{ title: "More", payload: "/more" }],
+      });
+      return;
+    }
+    const out =
+      message === "/restart" ? [] : (RESPONSES[message] ?? [{ text: `echo: ${message}` }]);
+    for (const item of out ?? []) {
+      // the Socket.IO channel sends `quick_replies` and image attachments instead of REST fields
+      const payload = { recipient_id: sessionId, ...item };
+      if (payload.buttons) {
+        payload.quick_replies = payload.buttons;
+        delete payload.buttons;
+      }
+      if (payload.image) {
+        payload.attachment = { type: "image", payload: { src: payload.image } };
+        delete payload.image;
+      }
+      socket.emit("bot_uttered", payload);
+    }
+  });
 });
 
 server.listen(PORT, "127.0.0.1", () => {
