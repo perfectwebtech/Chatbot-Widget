@@ -6,6 +6,8 @@ import type {
   ChartData,
   CollapsibleItem,
   DropDownOption,
+  FeedbackVote,
+  HandoffState,
   RasaButton,
   RasaMessage,
 } from "../types";
@@ -18,7 +20,11 @@ export interface RenderContext {
   send(payload: string, displayText?: string): void;
   openModal(content: HTMLElement, label: string): void;
   setInputDisabled(disabled: boolean): void;
+  /** Switch the conversation to / from a human agent. */
+  handoff(state: HandoffState): void;
   log(...args: unknown[]): void;
+  /** True while re-rendering a stored transcript: side effects (geolocation prompts) are skipped. */
+  replay?: boolean;
 }
 
 /** Elements with this class are removed when the user sends the next message. */
@@ -35,11 +41,66 @@ export function botRow(
   content: HTMLElement | HTMLElement[],
   config: WidgetConfig,
   extra = "",
+  avatar: string | undefined = config.botAvatar,
 ): HTMLElement {
   return h("div", { class: `cw-row cw-row--bot ${extra}`.trim() }, [
-    avatarNode(config.botAvatar, "bot"),
+    avatarNode(avatar, "bot"),
     h("div", { class: "cw-row__content" }, content),
   ]);
+}
+
+/** Centered status line, e.g. "You are now chatting with Maria". */
+export function systemRow(text: string): HTMLElement {
+  return h(
+    "div",
+    { class: "cw-row cw-row--system", role: "status" },
+    h("div", { class: "cw-system", text }),
+  );
+}
+
+/** `<time>` label for a row. */
+export function timeNode(ts: number, locale: string | undefined): HTMLElement {
+  const date = new Date(ts);
+  let label: string;
+  try {
+    label = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(date);
+  } catch {
+    label = date.toLocaleTimeString();
+  }
+  return h("time", { class: "cw-time", datetime: date.toISOString(), text: label });
+}
+
+/** Thumbs up / down under a bot reply. */
+export function feedbackBar(
+  messages: WidgetConfig["messages"],
+  onVote: (vote: FeedbackVote) => void,
+): HTMLElement {
+  const bar = h("div", { class: "cw-feedback", role: "group", "aria-label": messages.feedbackUp });
+  const make = (vote: FeedbackVote, label: string, path: string) => {
+    const button = h(
+      "button",
+      {
+        class: `cw-iconbtn cw-feedback__btn cw-feedback__btn--${vote}`,
+        type: "button",
+        "aria-label": label,
+        title: label,
+      },
+      icon(path),
+    );
+    button.addEventListener("click", () => {
+      bar.replaceChildren(
+        h("span", { class: "cw-feedback__thanks", text: messages.feedbackThanks }),
+      );
+      bar.classList.add(`cw-feedback--${vote}`);
+      onVote(vote);
+    });
+    return button;
+  };
+  bar.append(
+    make("up", messages.feedbackUp, ICONS.thumbUp),
+    make("down", messages.feedbackDown, ICONS.thumbDown),
+  );
+  return bar;
 }
 
 export function userRow(text: string, config: WidgetConfig): HTMLElement {
@@ -253,6 +314,21 @@ function renderCards(cards: unknown, ctx: RenderContext): HTMLElement | null {
   return h("div", { class: "cw-carousel" }, [scroller, prev, next]);
 }
 
+function parseHandoff(data: unknown): HandoffState | null {
+  if (!data || typeof data !== "object") return null;
+  const { status, agent } = data as { status?: unknown; agent?: unknown };
+  if (status !== "requested" && status !== "active" && status !== "ended") return null;
+  const state: HandoffState = { status };
+  if (agent && typeof agent === "object") {
+    const { name, avatar } = agent as { name?: unknown; avatar?: unknown };
+    state.agent = {
+      ...(typeof name === "string" ? { name } : {}),
+      ...(isSafeUrl(avatar) ? { avatar: avatar as string } : {}),
+    };
+  }
+  return state;
+}
+
 function requestLocation(ctx: RenderContext): void {
   ctx.setInputDisabled(true);
   const finish = (payload: string) => {
@@ -290,8 +366,14 @@ function renderCustom(message: RasaMessage, ctx: RenderContext): HTMLElement | n
     case "chart":
       return renderChart((data ?? {}) as ChartData, ctx);
     case "location":
-      requestLocation(ctx);
+      if (!ctx.replay) requestLocation(ctx);
       return null;
+    case "handoff": {
+      const state = parseHandoff(data);
+      if (state) ctx.handoff(state);
+      else ctx.log("Ignored malformed handoff payload", data);
+      return null;
+    }
     default:
       ctx.log("Unknown custom payload", payload);
       return null;

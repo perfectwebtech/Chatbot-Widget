@@ -1,14 +1,21 @@
 import {
   configFromDataset,
   resolveConfig,
+  resolveDir,
   type PartialWidgetConfig,
+  type TriggerConfig,
   type WidgetConfig,
 } from "./config";
 import { h, icon, ICONS, uuid } from "./dom";
+import { HistoryStore, type HistoryBroadcast, type HistoryEntry } from "./history";
+import { format } from "./locales";
 import {
   botRow,
   botTextBubble,
+  feedbackBar,
   renderMessage,
+  systemRow,
+  timeNode,
   TRANSIENT_CLASS,
   userRow,
   type RenderContext,
@@ -16,7 +23,8 @@ import {
 import { isSafeUrl, markdownToSafeHtml } from "./sanitize";
 import styles from "./styles.css?inline";
 import { createTransport, type Transport } from "./transport";
-import type { RasaMessage, WidgetEvent } from "./types";
+import { TriggerManager } from "./triggers";
+import type { FeedbackVote, HandoffState, RasaMessage, WidgetEvent } from "./types";
 
 let sharedSheet: CSSStyleSheet | null = null;
 
@@ -61,9 +69,15 @@ export class ChatbotWidgetElement extends HTMLElement {
   #lastStreamedText: string | null = null;
   #greetingTimer: ReturnType<typeof setTimeout> | null = null;
   #unsubscribe: Array<() => void> = [];
+  #history: HistoryStore | null = null;
+  #historyKey = "";
+  #triggers: TriggerManager | null = null;
+  #handoff: HandoffState | null = null;
+  #unread = 0;
 
   // shell references
   #launcher!: HTMLButtonElement;
+  #badge!: HTMLElement;
   #panel!: HTMLElement;
   #log!: HTMLElement;
   #input!: HTMLTextAreaElement;
@@ -74,6 +88,7 @@ export class ChatbotWidgetElement extends HTMLElement {
   #modal!: HTMLElement;
   #modalBody!: HTMLElement;
   #title!: HTMLElement;
+  #subtitle!: HTMLElement;
   #headerAvatar!: HTMLElement;
 
   constructor() {
@@ -101,6 +116,21 @@ export class ChatbotWidgetElement extends HTMLElement {
     return this.#senderId;
   }
 
+  /** Bot replies that arrived while the chat was closed. */
+  get unreadCount(): number {
+    return this.#unread;
+  }
+
+  /** Current human-handoff state, or `null` while talking to the bot. */
+  get handoff(): HandoffState | null {
+    return this.#handoff;
+  }
+
+  /** The stored transcript (empty unless `persistHistory` is on). */
+  get history(): readonly HistoryEntry[] {
+    return this.#history?.entries ?? [];
+  }
+
   connectedCallback(): void {
     if (!this.#rendered) {
       this.#renderShell();
@@ -111,6 +141,10 @@ export class ChatbotWidgetElement extends HTMLElement {
 
   disconnectedCallback(): void {
     this.#teardownTransport();
+    this.#triggers?.stop();
+    this.#history?.dispose();
+    this.#history = null;
+    this.#historyKey = "";
     if (this.#greetingTimer) clearTimeout(this.#greetingTimer);
   }
 
@@ -125,6 +159,7 @@ export class ChatbotWidgetElement extends HTMLElement {
     this.#panel.hidden = false;
     this.#greeting.hidden = true;
     this.#launcher.setAttribute("aria-expanded", "true");
+    this.#setUnread(0);
     this.#input.focus();
     this.#scrollToBottom();
     this.#emit({ type: "open" });
@@ -158,7 +193,11 @@ export class ChatbotWidgetElement extends HTMLElement {
     const text = payload.trim();
     if (!text) return;
     this.#clearTransient();
-    if (displayText) this.#append(userRow(displayText, this.#config));
+    if (displayText) {
+      const ts = Date.now();
+      this.#append(this.#stamp(userRow(displayText, this.#config), ts));
+      this.#record({ id: uuid(), role: "user", ts, text: displayText });
+    }
     this.#emit({ type: "message-sent", text: displayText, payload: text });
     this.#queue.push(text);
     if (!this.#busy) await this.#drain();
@@ -174,7 +213,7 @@ export class ChatbotWidgetElement extends HTMLElement {
           await this.#ensureTransport().send(text);
         } catch (error) {
           this.#hideTyping();
-          this.#appendBotText(this.#config.messages.fallback);
+          this.#appendFallback(text);
           this.#emit({ type: "error", error, context: "send" });
         }
       }
@@ -207,19 +246,22 @@ export class ChatbotWidgetElement extends HTMLElement {
     }
   }
 
-  /** Remove every message from the screen without telling the bot. */
+  /** Remove every message from the screen (and the stored transcript) without telling the bot. */
   clear(): void {
-    this.#log.replaceChildren(this.#typing);
-    this.#hideTyping();
-    this.#streamBubble = null;
-    this.#streamText = "";
-    this.#lastStreamedText = null;
+    this.#resetLog();
+    this.#history?.clear();
+    this.#applyHandoff(null, { announce: false, persist: false });
     this.#emit({ type: "clear" });
   }
 
   /** Render bot messages produced elsewhere (e.g. a proactive campaign). */
   receive(messages: RasaMessage[]): void {
     this.#handleMessages(messages);
+  }
+
+  /** Switch the header and avatars to a human agent (or back to the bot with `null`). */
+  setHandoff(state: HandoffState | null): void {
+    this.#applyHandoff(state, { announce: true, persist: true });
   }
 
   /* ------------------------------------------------------------------ */
@@ -238,15 +280,22 @@ export class ChatbotWidgetElement extends HTMLElement {
     if (config.theme === "auto") this.removeAttribute("theme");
     else this.setAttribute("theme", config.theme);
     if (config.primaryColor) this.style.setProperty("--cw-primary", config.primaryColor);
+    const dir = resolveDir(config);
+    this.setAttribute("dir", dir);
+    for (const node of [this.#launcher, this.#panel, this.#greeting]) {
+      node.setAttribute("dir", dir);
+      if (config.locale) node.setAttribute("lang", config.locale);
+    }
 
     const { messages } = config;
     this.#title.textContent = config.botName;
-    this.#launcher.setAttribute("aria-label", messages.open);
     this.#launcher.replaceChildren(
       isSafeUrl(config.launcherAvatar)
         ? h("img", { src: config.launcherAvatar, alt: "" })
         : icon(ICONS.chat),
+      this.#badge,
     );
+    this.#setUnread(this.#unread);
     this.#headerAvatar.replaceChildren(
       isSafeUrl(config.botAvatar)
         ? h("img", { src: config.botAvatar, alt: "", class: "cw-header__avatar" })
@@ -260,16 +309,25 @@ export class ChatbotWidgetElement extends HTMLElement {
     this.#root.querySelector(".cw-action--restart")?.setAttribute("aria-label", messages.restart);
     this.#root.querySelector(".cw-action--clear")?.setAttribute("aria-label", messages.clear);
     this.#root.querySelector(".cw-action--close")?.setAttribute("aria-label", messages.close);
+    this.#root.querySelector(".cw-modal__close")?.setAttribute("aria-label", messages.close);
+    this.#root.querySelector(".cw-greeting__close")?.setAttribute("aria-label", messages.dismiss);
 
     this.#greeting.querySelector(".cw-greeting__title")!.textContent = config.greeting.title;
     this.#greeting.querySelector(".cw-greeting__text")!.textContent = config.greeting.text;
     if (this.#greetingTimer) clearTimeout(this.#greetingTimer);
     const showGreeting = config.greeting.enabled && !config.openOnLoad && !this.#open;
     this.#greeting.hidden = !showGreeting;
-    if (showGreeting && config.greeting.durationMs > 0) {
-      this.#greetingTimer = setTimeout(() => {
-        this.#greeting.hidden = true;
-      }, config.greeting.durationMs);
+    if (showGreeting) this.#scheduleGreetingHide();
+
+    this.#setupHistory();
+    this.#applyHandoff(this.#handoff, { announce: false, persist: false });
+
+    this.#triggers?.stop();
+    this.#triggers = new TriggerManager(config.storageKey);
+    if (config.triggers.length) {
+      this.#triggers.start(config.triggers, {
+        fire: (trigger, index) => this.#fireTrigger(trigger, index),
+      });
     }
 
     this.#emit({ type: "ready" });
@@ -297,6 +355,72 @@ export class ChatbotWidgetElement extends HTMLElement {
     }
     return id;
   }
+
+  /* ---------- transcript persistence & cross-tab sync ---------- */
+
+  #setupHistory(): void {
+    const config = this.#config;
+    const key = config.persistHistory
+      ? `${config.storageKey}|${this.#senderId}|${config.historyLimit}|${config.historyTtlMs}`
+      : "";
+    if (key === this.#historyKey) return;
+    this.#historyKey = key;
+    this.#history?.dispose();
+    this.#history = null;
+    if (!key) return;
+    this.#history = new HistoryStore({
+      key: config.storageKey,
+      senderId: this.#senderId,
+      limit: config.historyLimit,
+      ttlMs: config.historyTtlMs,
+      persist: true,
+      onRemote: (event) => this.#onRemote(event),
+    });
+    this.#restoreHistory();
+  }
+
+  #restoreHistory(): void {
+    if (!this.#history) return;
+    const entries = this.#history.load();
+    this.#resetLog();
+    for (const entry of entries) this.#renderEntry(entry, true);
+    const handoff = this.#history.handoff;
+    this.#handoff = null;
+    if (handoff) this.#applyHandoff(handoff, { announce: false, persist: false });
+    if (entries.length) {
+      this.#initialSent = true;
+      this.#emit({ type: "history-restored", count: entries.length });
+    }
+    this.#scrollToBottom();
+  }
+
+  #renderEntry(entry: HistoryEntry, replay: boolean): void {
+    if (entry.role === "user") {
+      if (entry.text) this.#append(this.#stamp(userRow(entry.text, this.#config), entry.ts));
+      return;
+    }
+    const message = entry.message ?? (entry.text !== undefined ? { text: entry.text } : null);
+    if (message) this.#renderBotMessage(message, entry.ts, replay);
+  }
+
+  #onRemote(event: HistoryBroadcast): void {
+    if (event.type === "append") {
+      this.#renderEntry(event.entry, true);
+      if (event.entry.role === "bot") this.#bumpUnread(1);
+    } else if (event.type === "clear") {
+      this.#resetLog();
+      this.#applyHandoff(null, { announce: false, persist: false });
+      this.#emit({ type: "clear" });
+    } else if (event.type === "handoff") {
+      this.#applyHandoff(event.state, { announce: true, persist: false });
+    }
+  }
+
+  #record(entry: HistoryEntry): void {
+    this.#history?.append(entry);
+  }
+
+  /* ---------- transport ---------- */
 
   #ensureTransport(): Transport {
     if (this.#transport) return this.#transport;
@@ -331,12 +455,19 @@ export class ChatbotWidgetElement extends HTMLElement {
     this.#transport = null;
   }
 
-  #renderContext(): RenderContext {
+  /* ---------- rendering ---------- */
+
+  #renderContext(replay = false): RenderContext {
+    const agentAvatar =
+      this.#handoff?.status === "active" ? this.#handoff.agent?.avatar : undefined;
+    const config = agentAvatar ? { ...this.#config, botAvatar: agentAvatar } : this.#config;
     return {
-      config: this.#config,
+      config,
+      replay,
       send: (payload, displayText) => void this.send(payload, displayText ?? payload),
       openModal: (content, label) => this.#openModal(content, label),
       setInputDisabled: (disabled) => this.#setInputDisabled(disabled),
+      handoff: (state) => this.#applyHandoff(state, { announce: true, persist: true }),
       log: (...args) => this.#log_(...args),
     };
   }
@@ -369,15 +500,35 @@ export class ChatbotWidgetElement extends HTMLElement {
     if (!messages.length) {
       // an empty reply is normal after /restart and after a de-duplicated stream echo
       if (incoming.length || this.#restarting) return;
-      this.#appendBotText(this.#config.messages.fallback);
+      this.#appendFallback();
       return;
     }
-    const ctx = this.#renderContext();
+    const ts = Date.now();
+    let visible = 0;
     for (const message of messages) {
-      for (const row of renderMessage(message, ctx)) this.#append(row);
+      if (this.#renderBotMessage(message, ts, false)) visible += 1;
+      this.#record({ id: uuid(), role: "bot", ts, message });
     }
     this.#emit({ type: "message-received", messages });
+    this.#bumpUnread(visible);
     if (this.#open) this.#input.focus();
+  }
+
+  /** Render one bot message; returns whether anything visible was added. */
+  #renderBotMessage(message: RasaMessage, ts: number, replay: boolean): boolean {
+    const rows = renderMessage(message, this.#renderContext(replay));
+    if (!rows.length) return false;
+    const hasText = typeof message.text === "string" && message.text.trim() !== "";
+    if (hasText && this.#config.feedback.enabled) {
+      rows[0]!
+        .querySelector(".cw-row__content")
+        ?.appendChild(
+          feedbackBar(this.#config.messages, (vote) => this.#onFeedback(vote, message)),
+        );
+    }
+    this.#stamp(rows[rows.length - 1]!, ts);
+    for (const row of rows) this.#append(row);
+    return true;
   }
 
   #handleChunk(text: string): void {
@@ -386,7 +537,7 @@ export class ChatbotWidgetElement extends HTMLElement {
       const bubble = h("div", { class: "cw-bubble cw-bubble--bot cw-bubble--streaming" });
       this.#streamBubble = bubble;
       this.#streamText = "";
-      this.#append(botRow(bubble, this.#config));
+      this.#append(botRow(bubble, this.#renderContext().config));
     }
     this.#streamText += text;
     this.#streamBubble.textContent = this.#streamText;
@@ -395,21 +546,177 @@ export class ChatbotWidgetElement extends HTMLElement {
 
   #finishStream(): void {
     if (!this.#streamBubble) return;
-    this.#streamBubble.classList.remove("cw-bubble--streaming");
-    this.#streamBubble.innerHTML = markdownToSafeHtml(this.#streamText);
-    this.#emit({ type: "message-received", messages: [{ text: this.#streamText }] });
-    this.#lastStreamedText = this.#streamText;
+    const bubble = this.#streamBubble;
+    const text = this.#streamText;
+    bubble.classList.remove("cw-bubble--streaming");
+    bubble.innerHTML = markdownToSafeHtml(text);
+    const message: RasaMessage = { text };
+    const ts = Date.now();
+    const row = bubble.closest<HTMLElement>(".cw-row");
+    if (row) {
+      if (this.#config.feedback.enabled) {
+        row
+          .querySelector(".cw-row__content")
+          ?.appendChild(
+            feedbackBar(this.#config.messages, (vote) => this.#onFeedback(vote, message)),
+          );
+      }
+      this.#stamp(row, ts);
+    }
+    this.#record({ id: uuid(), role: "bot", ts, text });
+    this.#emit({ type: "message-received", messages: [message] });
+    this.#bumpUnread(1);
+    this.#lastStreamedText = text;
     this.#streamBubble = null;
     this.#streamText = "";
   }
 
-  #appendBotText(text: string): void {
-    this.#append(botRow(botTextBubble(text), this.#config));
+  #onFeedback(vote: FeedbackVote, message: RasaMessage): void {
+    const text = typeof message.text === "string" ? message.text : "";
+    this.#emit({ type: "feedback", vote, text, message });
+    const { feedback } = this.#config;
+    if (feedback.send) {
+      void this.send(`/${feedback.intent}${JSON.stringify({ vote })}`, "");
+    }
+  }
+
+  #appendFallback(retryPayload?: string): void {
+    const { messages } = this.#config;
+    const parts: HTMLElement[] = [botTextBubble(messages.fallback)];
+    if (retryPayload) {
+      const retry = h("button", {
+        class: "cw-chip cw-chip--retry",
+        type: "button",
+        text: messages.retry,
+      });
+      const group = h("div", { class: `cw-buttons cw-buttons--row ${TRANSIENT_CLASS}` }, retry);
+      retry.addEventListener("click", () => {
+        group.remove();
+        void this.send(retryPayload, "");
+      });
+      parts.push(group);
+    }
+    this.#append(botRow(parts, this.#renderContext().config));
+  }
+
+  /* ---------- handoff ---------- */
+
+  #applyHandoff(
+    state: HandoffState | null,
+    options: { announce: boolean; persist: boolean },
+  ): void {
+    const { messages } = this.#config;
+    const agentName = state?.agent?.name || messages.liveAgent;
+    this.#handoff = state && state.status !== "ended" ? state : null;
+
+    const active = this.#handoff?.status === "active";
+    this.#title.textContent = active ? agentName : this.#config.botName;
+    this.#subtitle.textContent = active ? messages.liveAgent : "";
+    this.#subtitle.hidden = !active;
+    const avatar = active ? this.#handoff?.agent?.avatar : this.#config.botAvatar;
+    this.#headerAvatar.replaceChildren(
+      isSafeUrl(avatar)
+        ? h("img", { src: avatar as string, alt: "", class: "cw-header__avatar" })
+        : icon(active ? ICONS.headset : ICONS.bot),
+    );
+    if (this.#handoff) this.setAttribute("handoff", this.#handoff.status);
+    else this.removeAttribute("handoff");
+
+    if (state && options.announce) {
+      const text =
+        state.status === "requested"
+          ? messages.handoffRequested
+          : state.status === "active"
+            ? format(messages.handoffActive, { agent: agentName })
+            : format(messages.handoffEnded, { agent: agentName });
+      this.#append(systemRow(text));
+    }
+    if (options.persist) this.#history?.setHandoff(this.#handoff);
+    if (state) this.#emit({ type: "handoff", state });
+  }
+
+  /* ---------- proactive triggers ---------- */
+
+  #fireTrigger(trigger: TriggerConfig, index: number): void {
+    this.#emit({ type: "trigger", trigger, index });
+    switch (trigger.action) {
+      case "open":
+        this.openChat();
+        break;
+      case "greeting":
+        if (!this.#open) this.#showGreeting(trigger.text);
+        break;
+      case "message":
+        if (trigger.text) {
+          this.receive([{ text: trigger.text }]);
+          if (!this.#open) this.#showGreeting(trigger.text);
+        }
+        break;
+      case "payload":
+        if (trigger.payload) void this.send(trigger.payload, "");
+        break;
+      default:
+        break;
+    }
+  }
+
+  #showGreeting(text?: string): void {
+    if (text) this.#greeting.querySelector(".cw-greeting__text")!.textContent = text;
+    this.#greeting.hidden = false;
+    this.#scheduleGreetingHide();
+  }
+
+  #scheduleGreetingHide(): void {
+    if (this.#greetingTimer) clearTimeout(this.#greetingTimer);
+    const { durationMs } = this.#config.greeting;
+    if (durationMs > 0) {
+      this.#greetingTimer = setTimeout(() => {
+        this.#greeting.hidden = true;
+      }, durationMs);
+    }
+  }
+
+  /* ---------- unread badge ---------- */
+
+  #bumpUnread(count: number): void {
+    if (this.#open || count <= 0 || !this.#config.unreadBadge) return;
+    this.#setUnread(this.#unread + count);
+  }
+
+  #setUnread(count: number): void {
+    const changed = count !== this.#unread;
+    this.#unread = count;
+    const { messages } = this.#config;
+    const show = count > 0 && this.#config.unreadBadge;
+    this.#badge.hidden = !show;
+    this.#badge.textContent = count > 99 ? "99+" : String(count);
+    this.#launcher.setAttribute(
+      "aria-label",
+      show ? `${messages.open} (${format(messages.unread, { count })})` : messages.open,
+    );
+    if (changed) this.#emit({ type: "unread", count });
+  }
+
+  /* ---------- log helpers ---------- */
+
+  #stamp(row: HTMLElement, ts: number): HTMLElement {
+    if (this.#config.showTimestamps) {
+      row.querySelector(".cw-row__content")?.appendChild(timeNode(ts, this.#config.locale));
+    }
+    return row;
   }
 
   #append(row: HTMLElement): void {
     this.#log.insertBefore(row, this.#typing);
     this.#scrollToBottom();
+  }
+
+  #resetLog(): void {
+    this.#log.replaceChildren(this.#typing);
+    this.#hideTyping();
+    this.#streamBubble = null;
+    this.#streamText = "";
+    this.#lastStreamedText = null;
   }
 
   #clearTransient(): void {
@@ -498,6 +805,7 @@ export class ChatbotWidgetElement extends HTMLElement {
       return button;
     };
 
+    this.#badge = h("span", { class: "cw-launcher__badge", "aria-hidden": "true", hidden: true });
     this.#launcher = h("button", {
       class: "cw-launcher",
       type: "button",
@@ -523,10 +831,11 @@ export class ChatbotWidgetElement extends HTMLElement {
     });
 
     this.#title = h("div", { class: "cw-header__title" });
+    this.#subtitle = h("div", { class: "cw-header__subtitle", hidden: true });
     this.#headerAvatar = h("div", { class: "cw-header__avatar" });
     const header = h("div", { class: "cw-header" }, [
       this.#headerAvatar,
-      this.#title,
+      h("div", { class: "cw-header__text" }, [this.#title, this.#subtitle]),
       h("div", { class: "cw-header__actions" }, [
         actionButton("restart", ICONS.restart, () => void this.restart()),
         actionButton("clear", ICONS.clear, () => this.clear()),

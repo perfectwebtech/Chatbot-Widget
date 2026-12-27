@@ -22,12 +22,16 @@ export type {
   PartialWidgetConfig,
   WidgetMessages,
   GreetingConfig,
+  FeedbackConfig,
+  TriggerConfig,
   TransportKind,
 } from "./config";
 export type * from "./types";
 export { RestTransport, SocketTransport } from "./transport";
 export type { Transport, TransportEvents, SendOptions } from "./transport";
 export { sanitizeHtml, markdownToSafeHtml, isSafeUrl } from "./sanitize";
+export { LOCALES, messagesForLocale, isRtlLocale } from "./locales";
+export type { HistoryEntry } from "./history";
 
 export const version: string = __WIDGET_VERSION__;
 

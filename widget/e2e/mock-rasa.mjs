@@ -144,6 +144,16 @@ const RESPONSES = {
       },
     },
   ],
+  handoff: [
+    { text: "Let me get a colleague." },
+    {
+      custom: {
+        payload: "handoff",
+        data: { status: "active", agent: { name: "Maria" } },
+      },
+    },
+  ],
+  bye: [{ custom: { payload: "handoff", data: { status: "ended", agent: { name: "Maria" } } } }],
   empty: [],
   slow: [{ text: "That took a while" }],
   error: null,
@@ -205,6 +215,7 @@ const server = createServer(async (req, res) => {
   if (message === "slow") await new Promise((r) => setTimeout(r, 1500));
 
   let out = message === "/restart" ? [] : (RESPONSES[message] ?? [{ text: `echo: ${message}` }]);
+  if (message.startsWith("/feedback")) out = [{ text: "Thanks for the feedback!" }];
   if (message === "echo") out = [echo];
 
   if (streaming) {
