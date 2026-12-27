@@ -1,0 +1,134 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { after, before, describe, it } from "node:test";
+import { createGateway } from "./server.mjs";
+
+const ORIGIN = "https://www.example.com";
+let clock = Date.UTC(2026, 0, 1);
+const upstreamCalls = [];
+
+const gateway = createGateway({
+  secret: "0123456789abcdef0123456789abcdef",
+  allowedOrigins: [ORIGIN],
+  ratePerMinute: 3,
+  tokenTtlSeconds: 60,
+  now: () => clock,
+  fetch: async (url, init) => {
+    upstreamCalls.push({ url, body: JSON.parse(init.body) });
+    return new Response(JSON.stringify([{ text: "hi" }]), {
+      headers: { "Content-Type": "application/json" },
+    });
+  },
+});
+
+let server;
+let base;
+before(async () => {
+  server = createServer((req, res) => gateway.handle(req, res));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+after(() => server.close());
+
+const post = (path, { origin = ORIGIN, token, body, ip } = {}) =>
+  fetch(base + path, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(origin ? { Origin: origin } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(ip ? { "X-Forwarded-For": ip } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+describe("gateway", () => {
+  it("rejects requests from unknown origins", async () => {
+    const res = await post("/token", { origin: "https://evil.example" });
+    assert.equal(res.status, 403);
+    assert.equal(res.headers.get("access-control-allow-origin"), null);
+  });
+
+  it("issues a token bound to a generated sender and the origin", async () => {
+    const res = await post("/token");
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("access-control-allow-origin"), ORIGIN);
+    const data = await res.json();
+    assert.match(data.sender, /^[0-9a-f-]{36}$/);
+    assert.equal(data.expiresAt, clock + 60_000);
+    assert.deepEqual(gateway.verifyToken(data.token, ORIGIN)?.sub, data.sender);
+    assert.equal(gateway.verifyToken(data.token, "https://other.example"), null);
+  });
+
+  it("forwards with the sender pinned to the token and streams the upstream body", async () => {
+    const { token, sender } = await (await post("/token")).json();
+    const res = await post("/webhooks/rest/webhook?stream=true", {
+      token,
+      body: { sender: "someone-else", message: "hello", metadata: { page: "/x" } },
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), [{ text: "hi" }]);
+    const call = upstreamCalls.at(-1);
+    assert.equal(call.url, "http://127.0.0.1:5005/webhooks/rest/webhook?stream=true");
+    assert.equal(call.body.sender, sender);
+    assert.equal(call.body.message, "hello");
+    assert.equal(call.body.metadata.page, "/x");
+    assert.equal(call.body.metadata.origin, ORIGIN);
+  });
+
+  it("rejects missing, tampered and expired tokens", async () => {
+    assert.equal((await post("/webhooks/rest/webhook", { body: { message: "x" } })).status, 401);
+    const { token } = await (await post("/token")).json();
+    const [payload, sig] = token.split(".");
+    const forged = `${Buffer.from(JSON.stringify({ sub: "admin", origin: ORIGIN, exp: 9e9 })).toString("base64url")}.${sig}`;
+    assert.equal(
+      (await post("/webhooks/rest/webhook", { token: forged, body: { message: "x" } })).status,
+      401,
+    );
+    assert.equal(
+      (await post("/webhooks/rest/webhook", { token: `${payload}.AAAA`, body: { message: "x" } }))
+        .status,
+      401,
+    );
+    clock += 61_000;
+    assert.equal(
+      (await post("/webhooks/rest/webhook", { token, body: { message: "x" } })).status,
+      401,
+    );
+  });
+
+  it("refreshes a valid token keeping the sender id", async () => {
+    const first = await (await post("/token")).json();
+    clock += 30_000;
+    const second = await (await post("/token", { token: first.token })).json();
+    assert.equal(second.sender, first.sender);
+    assert.notEqual(second.token, first.token);
+    assert.equal(second.expiresAt, clock + 60_000);
+  });
+
+  it("rate-limits per sender and rejects oversized or malformed bodies", async () => {
+    clock += 120_000;
+    const { token } = await (await post("/token", { ip: "10.0.0.9" })).json();
+    const statuses = [];
+    for (let i = 0; i < 4; i += 1) {
+      statuses.push(
+        (await post("/webhooks/rest/webhook", { token, body: { message: "m" }, ip: "10.0.0.9" }))
+          .status,
+      );
+    }
+    assert.deepEqual(statuses, [200, 200, 200, 429]);
+
+    clock += 60_000;
+    assert.equal(
+      (await post("/webhooks/rest/webhook", { token, body: { message: 5 }, ip: "10.0.0.9" }))
+        .status,
+      400,
+    );
+    const big = await post("/webhooks/rest/webhook", {
+      token,
+      body: { message: "x".repeat(20_000) },
+      ip: "10.0.0.9",
+    });
+    assert.equal(big.status, 413);
+  });
+});

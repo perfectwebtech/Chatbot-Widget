@@ -215,6 +215,45 @@ Standard `text`, `image`, `buttons`, `attachment{type:"video"}` plus `custom` pa
 
 Socket.IO payloads (`quick_replies`, `attachment{type:"image"}`, bare custom objects) are normalised to the same shapes.
 
+## Security
+
+- Every bot string goes through Markdown → DOMPurify (no `style`, `iframe`, forms, SVG, event
+  handlers); URLs must be `http(s)`; links open with `rel="noopener noreferrer"`; videos load
+  in a sandboxed iframe. The e2e suite fires XSS payloads through every message channel.
+- **Rasa does not authenticate the REST webhook.** Use [`examples/gateway`](examples/gateway/)
+  (a dependency-free Node proxy) or your API gateway to issue short-lived tokens bound to the
+  sender id and page origin, pin `sender` server-side, rate-limit and restrict CORS.
+- **Content Security Policy.** The widget needs no `'unsafe-inline'`: styles are adopted via
+  `CSSStyleSheet.replaceSync()` and colours are set through the CSSOM, icons are inline SVG
+  without `style` attributes. A strict policy that works:
+
+  ```
+  default-src 'self';
+  script-src 'self' https://cdn.example.com;
+  connect-src 'self' https://bot.example.com;
+  img-src 'self' https: data:;
+  frame-src https://www.youtube.com;
+  style-src 'self';
+  require-trusted-types-for 'script'; trusted-types dompurify;
+  ```
+
+  Under Trusted Types enforcement DOMPurify returns `TrustedHTML` from its `dompurify` policy,
+  so that policy name must be allowed. Chart.js draws on a `<canvas>` and needs nothing extra.
+  Bot images and video embeds need their hosts in `img-src` / `frame-src`.
+
+- Transcript persistence stores conversation text in `localStorage`; disable `persistHistory`
+  where that conflicts with your data-retention or consent rules.
+
+## Accessibility
+
+Targets WCAG 2.2 AA: the launcher, panel and modal are keyboard operable (`Enter`, `Escape`,
+`Tab`), every control has an accessible name, the log is an `aria-live="polite"` region,
+focus is visible, every interactive target is at least 24 × 24 px, text meets the 4.5:1
+contrast ratio in both themes, and `prefers-reduced-motion` disables animations. The e2e
+suite runs axe-core (`wcag2a`, `wcag2aa`, `wcag21a`, `wcag21aa`, `wcag22aa`, `best-practice`)
+against the widget closed, open with every rich message type, and with the chart modal, and
+fails on any violation.
+
 ## Rasa setup
 
 ```yaml
@@ -239,9 +278,10 @@ Serve the widget and Rasa over HTTPS, restrict `--cors` to your origins, and put
 npm install
 npm run dev          # demo page on http://localhost:5173 (start `node e2e/mock-rasa.mjs` too)
 npm test             # unit tests (vitest + jsdom)
+npm run test:gateway # auth gateway example (node:test)
 npm run e2e          # Playwright against the mock server; set PLAYWRIGHT_CHROMIUM_PATH to reuse a local Chromium
 npm run build        # dist/chatbot-widget.es.js (+chunks) and dist/chatbot-widget.iife.js
 npm run check        # lint + typecheck + test + build + e2e
 ```
 
-Bundle sizes (gzip): core ES ≈ 42 kB, Chart.js chunk ≈ 82 kB (lazy), Socket.IO chunk ≈ 18 kB (lazy), all-in-one IIFE ≈ 122 kB.
+Bundle sizes (gzip): core ES ≈ 52 kB (incl. seven locale packs), Chart.js chunk ≈ 82 kB (lazy), Socket.IO chunk ≈ 19 kB (lazy), all-in-one IIFE ≈ 131 kB.

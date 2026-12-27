@@ -31,6 +31,7 @@ export const LOCALES: Record<string, WidgetMessages> = {
     handoffEnded: "The conversation with {agent} has ended",
     liveAgent: "Live agent",
     dismiss: "Dismiss",
+    openImage: "Open image",
   },
   es: {
     inputPlaceholder: "Escribe un mensaje…",
@@ -58,6 +59,7 @@ export const LOCALES: Record<string, WidgetMessages> = {
     handoffEnded: "La conversación con {agent} ha terminado",
     liveAgent: "Agente en vivo",
     dismiss: "Cerrar",
+    openImage: "Abrir imagen",
   },
   de: {
     inputPlaceholder: "Nachricht eingeben…",
@@ -85,6 +87,7 @@ export const LOCALES: Record<string, WidgetMessages> = {
     handoffEnded: "Die Unterhaltung mit {agent} ist beendet",
     liveAgent: "Live-Agent",
     dismiss: "Schließen",
+    openImage: "Bild öffnen",
   },
   fr: {
     inputPlaceholder: "Écrivez un message…",
@@ -112,6 +115,7 @@ export const LOCALES: Record<string, WidgetMessages> = {
     handoffEnded: "La conversation avec {agent} est terminée",
     liveAgent: "Conseiller en direct",
     dismiss: "Fermer",
+    openImage: "Ouvrir l'image",
   },
   pt: {
     inputPlaceholder: "Escreva uma mensagem…",
@@ -139,6 +143,7 @@ export const LOCALES: Record<string, WidgetMessages> = {
     handoffEnded: "A conversa com {agent} terminou",
     liveAgent: "Agente humano",
     dismiss: "Fechar",
+    openImage: "Abrir imagem",
   },
   hi: {
     inputPlaceholder: "संदेश लिखें…",
@@ -166,6 +171,7 @@ export const LOCALES: Record<string, WidgetMessages> = {
     handoffEnded: "{agent} के साथ बातचीत समाप्त हुई",
     liveAgent: "लाइव एजेंट",
     dismiss: "बंद करें",
+    openImage: "छवि खोलें",
   },
   ar: {
     inputPlaceholder: "اكتب رسالة…",
@@ -193,6 +199,7 @@ export const LOCALES: Record<string, WidgetMessages> = {
     handoffEnded: "انتهت المحادثة مع {agent}",
     liveAgent: "موظف مباشر",
     dismiss: "إغلاق",
+    openImage: "فتح الصورة",
   },
 };
 

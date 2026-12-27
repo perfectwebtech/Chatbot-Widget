@@ -9,7 +9,7 @@
   --cw-bg: #ffffff;
   --cw-surface: #f3f4f8;
   --cw-text: #1b1d2a;
-  --cw-muted: #6b7083;
+  --cw-muted: #5c6174; /* ≥ 4.5:1 on --cw-surface and --cw-bot-bubble */
   --cw-border: #e2e4ec;
   --cw-bot-bubble: #eef0f6;
   --cw-bot-text: #1b1d2a;

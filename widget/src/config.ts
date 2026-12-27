@@ -32,6 +32,7 @@ export interface WidgetMessages {
   handoffEnded: string;
   liveAgent: string;
   dismiss: string;
+  openImage: string;
 }
 
 export interface FeedbackConfig {

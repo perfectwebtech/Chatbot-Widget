@@ -27,6 +27,7 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+      - run: npm run test:gateway
       - run: npm run build
       - name: Bundle size
         run: |

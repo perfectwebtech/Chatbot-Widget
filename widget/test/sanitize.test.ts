@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { isSafeUrl, markdownToSafeHtml, sanitizeHtml } from "../src/sanitize";
 
 describe("isSafeUrl", () => {
@@ -62,5 +62,32 @@ describe("markdownToSafeHtml", () => {
     const out = markdownToSafeHtml('[x](javascript:alert(1)) <img src=x onerror="alert(1)">');
     expect(out).not.toContain("javascript:");
     expect(out).not.toContain("onerror");
+  });
+});
+
+describe("Trusted Types", () => {
+  it("returns DOMPurify's TrustedHTML object when the browser enforces Trusted Types", async () => {
+    const created: string[] = [];
+    (window as unknown as { trustedTypes: unknown }).trustedTypes = {
+      createPolicy: (name: string, rules: { createHTML: (s: string) => string }) => {
+        created.push(name);
+        return {
+          createHTML: (s: string) => ({ toString: () => rules.createHTML(s), trusted: true }),
+        };
+      },
+    };
+    try {
+      // DOMPurify captures window.trustedTypes when its module loads
+      vi.resetModules();
+      const { sanitizeHtml } = await import("../src/sanitize");
+      const out = sanitizeHtml("<b>x</b><script>1</script>") as unknown as {
+        trusted?: boolean;
+      };
+      expect(out.trusted).toBe(true);
+      expect(String(out)).toBe("<b>x</b>");
+      expect(created).toEqual(["dompurify"]);
+    } finally {
+      delete (window as unknown as { trustedTypes?: unknown }).trustedTypes;
+    }
   });
 });

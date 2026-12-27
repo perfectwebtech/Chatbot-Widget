@@ -29,15 +29,17 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "e2e": "playwright test",
-    "check": "npm run lint && npm run typecheck && npm run test && npm run build && npm run e2e"
+    "check": "npm run lint && npm run typecheck && npm run test && npm run test:gateway && npm run build && npm run e2e",
+    "test:gateway": "node --test examples/gateway/gateway.test.mjs"
   },
   "dependencies": {
     "chart.js": "^4.4.0",
-    "dompurify": "^3.2.0",
+    "dompurify": "^3.5.2",
     "marked": "^15.0.0",
     "socket.io-client": "^4.8.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@playwright/test": "^1.50.0",
     "@types/node": "^22.0.0",
     "eslint": "^9.20.0",
@@ -45,13 +47,17 @@
     "globals": "^15.0.0",
     "jsdom": "^31.0.1",
     "prettier": "^3.5.0",
+    "socket.io": "^4.8.4",
     "typescript": "^5.7.0",
     "typescript-eslint": "^8.20.0",
     "vite": "^6.1.0",
-    "vite-plugin-dts": "^4.5.0",
+    "vite-plugin-dts": "^5.1.2",
     "vitest": "^5.1.1"
   },
   "engines": {
     "node": ">=20"
+  },
+  "overrides": {
+    "semver": "^7.8.6"
   }
 }
