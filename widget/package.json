@@ -13,7 +13,8 @@
       "import": "./dist/chatbot-widget.es.js",
       "default": "./dist/chatbot-widget.iife.js"
     },
-    "./iife": "./dist/chatbot-widget.iife.js"
+    "./iife": "./dist/chatbot-widget.iife.js",
+    "./loader": "./dist/loader.js"
   },
   "files": [
     "dist"
@@ -21,7 +22,7 @@
   "sideEffects": true,
   "scripts": {
     "dev": "vite",
-    "build": "tsc -p tsconfig.json --noEmit && vite build && vite build --mode iife",
+    "build": "tsc -p tsconfig.json --noEmit && vite build && vite build --mode iife && vite build --mode loader",
     "preview": "vite preview --port 4173 --strictPort",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint . && prettier --check .",

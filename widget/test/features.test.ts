@@ -102,7 +102,8 @@ describe("Tier 2 features", () => {
     await quiet.send("b");
     await flush();
     expect(localStorage.getItem("quiet:history")).toBeNull();
-    expect(quiet.history).toEqual([]);
+    // still available in memory for exportTranscript()
+    expect(quiet.history.map((e) => e.role)).toEqual(["user", "bot"]);
   });
 
   it("does not re-prompt for geolocation when replaying a stored transcript", async () => {
@@ -239,15 +240,20 @@ describe("Tier 2 features", () => {
     ).toEqual([2, 0]);
   });
 
-  it("applies locale strings and RTL direction", () => {
+  it("applies locale strings and RTL direction, loading packs lazily", async () => {
     const widget = mount({ locale: "ar" });
+    // English until the Arabic chunk arrives, then re-applied automatically
+    await vi.waitFor(() =>
+      expect($(widget, ".cw-input")!.getAttribute("placeholder")).toBe("اكتب رسالة…"),
+    );
     expect(widget.getAttribute("dir")).toBe("rtl");
     expect($(widget, ".cw-panel")!.getAttribute("dir")).toBe("rtl");
     expect($(widget, ".cw-panel")!.getAttribute("lang")).toBe("ar");
-    expect($(widget, ".cw-input")!.getAttribute("placeholder")).toBe("اكتب رسالة…");
     widget.config = { locale: "de", dir: "ltr" };
     expect(widget.getAttribute("dir")).toBe("ltr");
-    expect($(widget, ".cw-action--close")!.getAttribute("aria-label")).toBe("Chat schließen");
+    await vi.waitFor(() =>
+      expect($(widget, ".cw-action--close")!.getAttribute("aria-label")).toBe("Chat schließen"),
+    );
   });
 
   it("runs proactive triggers: message shows the greeting bubble and an unread reply", async () => {

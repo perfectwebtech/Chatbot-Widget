@@ -340,3 +340,60 @@ test.describe("Socket.IO transport", () => {
     await expect(w.locator(".cw-bubble--user").last()).toHaveText("echo");
   });
 });
+
+test("loader + gateway: remote config, token session and forwarding under a strict CSP", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+  await page.goto("/e2e/pages/loader.html");
+  const w = widget(page);
+  // remote config (botName, colour, German locale) arrives after the module loads
+  await expect(w.locator(".cw-header__title")).toHaveText("Gateway Bot");
+  const bg = await w.locator(".cw-launcher").evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(bg).toBe("rgb(138, 43, 226)");
+  await expect(w.locator(".cw-launcher")).toHaveAttribute("aria-label", "Chat öffnen");
+
+  const [tokenRequest, webhookRequest] = await Promise.all([
+    page.waitForRequest((r) => r.url().endsWith("/token?key=default")),
+    page.waitForRequest((r) => r.url().includes(":8080/webhooks/rest/webhook")),
+    openAndSend(page, "echo"),
+  ]);
+  expect(tokenRequest.method()).toBe("POST");
+  expect(webhookRequest.headers().authorization).toMatch(/^Bearer [\w-]+\.[\w-]+$/);
+  // the mock echoes what Rasa received: the gateway pinned the sender and added metadata
+  const seen = await page.evaluate(
+    () =>
+      new Promise<unknown>((resolve) => {
+        const check = () => {
+          const events = (
+            window as unknown as {
+              events?: unknown;
+            }
+          ).events;
+          void events;
+          const el = document.querySelector("chatbot-widget") as unknown as {
+            history: Array<{ role: string; message?: { custom?: Record<string, unknown> } }>;
+            senderId: string;
+          };
+          const bot = el.history.find((e) => e.role === "bot");
+          if (bot) resolve({ custom: bot.message?.custom, senderId: el.senderId });
+          else setTimeout(check, 50);
+        };
+        check();
+      }),
+  );
+  const { custom, senderId } = seen as {
+    custom: { payload: string; auth: string | null; metadata: Record<string, unknown> };
+    senderId: string;
+  };
+  expect(custom.payload).toBe("__echo");
+  expect(custom.auth).toBeNull(); // the gateway does not forward the browser token to Rasa
+  expect(custom.metadata).toMatchObject({ origin: "http://127.0.0.1:4173", tenant: "default" });
+  expect(senderId).toMatch(/^[0-9a-f-]{36}$/);
+  expect(webhookRequest.postDataJSON().sender).toBe(senderId);
+  expect(errors).toEqual([]);
+});

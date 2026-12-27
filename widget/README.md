@@ -26,6 +26,24 @@ Embeddable, framework-free chat widget for [Rasa](https://rasa.com) bots.
 
 Any config key can be passed as a `data-*` attribute (kebab-case; nested keys use a dot, e.g. `data-greeting.text="Hi"`). Add `data-auto-init="false"` to mount manually with `ChatbotWidget.init(...)`.
 
+### Loader (versioned CDN, zero inline script)
+
+```html
+<script
+  src="https://your-cdn.example.com/chatbot-widget/2.0.0/loader.js"
+  data-widget-key="acme-www"
+  data-config-url="https://chat-gateway.example.com/config/{key}"
+  async
+></script>
+```
+
+`loader.js` (≈ 0.5 kB gzip) creates the `<chatbot-widget>` element with every `data-*` attribute
+and loads `chatbot-widget.es.js` from the same directory (or `data-src`). Pin the version in
+the path and give the module files a long cache lifetime. It needs no inline JavaScript, so it
+works under a strict CSP; with Trusted Types enforced, allow the `chatbot-widget-loader` policy.
+Optional: `data-integrity` for Subresource Integrity of the module, `data-base` to load the
+module from another directory.
+
 ### npm
 
 ```bash
@@ -68,6 +86,9 @@ The ES build code-splits: Chart.js and Socket.IO are loaded only when a chart or
 | `jwt`                                                  | –                                             | String or (async) function. Sent as `Authorization: Bearer` on REST and as `auth.token` on Socket.IO (checked by Rasa when `jwt_key` is set) |
 | `metadata`                                             | –                                             | Object or function; sent with every message as REST `metadata` / Socket.IO `metadata`                                                        |
 | `senderId`                                             | generated                                     | Conversation id                                                                                                                              |
+| `tokenUrl`                                             | –                                             | Gateway token endpoint (see Security). The widget fetches, stores and refreshes the session token and uses the sender id it carries          |
+| `configUrl` / `widgetKey`                              | –                                             | Fetch remote configuration once on start; `{key}` in the URL is replaced with `widgetKey`. Local attributes and `init()` options still win   |
+| `storageConsent`                                       | `true`                                        | Set `false` until the visitor accepts storage: nothing is written to the browser; `grantConsent()` later persists the running conversation   |
 | `persistSession`                                       | `true`                                        | Keep the sender id in `localStorage` across page loads                                                                                       |
 | `persistHistory`                                       | `true`                                        | Keep the transcript across reloads and mirror it live into other open tabs (BroadcastChannel). Needs `persistSession`                        |
 | `historyLimit` / `historyTtlMs`                        | `50` / 24 h                                   | Transcript size and age limits                                                                                                               |
@@ -80,7 +101,7 @@ The ES build code-splits: Chart.js and Socket.IO are loaded only when a chart or
 | `position`                                             | `"right"`                                     | `"right"` or `"left"`                                                                                                                        |
 | `theme`                                                | `"auto"`                                      | `"auto"` follows `prefers-color-scheme`; or `"light"` / `"dark"`                                                                             |
 | `primaryColor`                                         | –                                             | Shortcut for `--cw-primary`                                                                                                                  |
-| `locale`                                               | `<html lang>` → browser                       | BCP 47 tag. Picks the built-in string pack (`en`, `es`, `de`, `fr`, `pt`, `hi`, `ar`), text direction and time format                        |
+| `locale`                                               | `<html lang>` → browser                       | BCP 47 tag. Picks the string pack (`en` built in; `es`, `de`, `fr`, `pt`, `hi`, `ar` as lazy chunks), text direction and time format         |
 | `dir`                                                  | `"auto"`                                      | `"ltr"` / `"rtl"`; `auto` follows `locale`                                                                                                   |
 | `showTimestamps`                                       | `false`                                       | `<time>` under every message, formatted for `locale`                                                                                         |
 | `unreadBadge`                                          | `true`                                        | Count replies that arrive while closed on the launcher                                                                                       |
@@ -125,12 +146,42 @@ widget.receive([{ text: "Proactive message" }]); // render bot messages from you
 widget.setHandoff({ status: "active", agent: { name: "Maria", avatar: "https://…" } });
 widget.setHandoff({ status: "ended", agent: { name: "Maria" } }); // back to the bot
 widget.config = { ...widget.config, theme: "dark" }; // reconfigure live
+widget.grantConsent(); // allow storage from now on (storageConsent: true)
+widget.exportTranscript(); // JSON string; exportTranscript("text") for plain text
+widget.forget(); // erase everything stored in the browser and start a new conversation
 widget.senderId;
 widget.open;
 widget.unreadCount;
 widget.handoff; // current HandoffState or null
-widget.history; // stored transcript entries
+widget.history; // transcript entries (in memory even when persistence is off)
 ```
+
+Custom string packs: `registerLocale("nl", { send: "Verzenden", … })` (missing keys fall back
+to English); `loadLocale("de")` preloads a built-in pack.
+
+## Remote configuration and multi-tenancy
+
+With `configUrl` (and optionally `widgetKey`) the widget fetches a JSON object once on start
+and merges it between the defaults and the local attributes, so one script tag can serve many
+sites while the gateway decides bot name, colours, locale, triggers and endpoints per tenant.
+Only plain-data keys are accepted (no callbacks, no nested `configUrl`); a `config-loaded`
+event fires when it is applied, an `error` event with `context: "config"` when it fails (the
+widget then runs with the local configuration).
+
+[`examples/gateway`](examples/gateway/) serves `GET /config/{key}` from a tenants file and fills
+in `serverUrl` and `tokenUrl` for you.
+
+## Consent and data rights
+
+- **Before consent**: `storageConsent: false` keeps the conversation id, transcript, session
+  token and trigger markers in memory only. Call `grantConsent()` (or set `storageConsent: true`)
+  once your consent banner is accepted; the running conversation is persisted at that point.
+- **Export**: `exportTranscript()` returns the transcript (JSON or text) for a "download my
+  data" button.
+- **Erase**: `forget()` removes everything the widget stored in the browser, emits `forget`
+  and starts a fresh conversation. Rasa keeps conversations in its tracker store; delete them
+  there (for example with a scheduled job on the store's database) as part of your retention
+  policy, since Rasa's HTTP API has no delete endpoint for trackers.
 
 ## Conversation persistence
 
@@ -181,7 +232,7 @@ init({
 
 `onEvent` and DOM events (`chatbot-widget:<type>`, bubbling and composed) fire for
 `ready`, `open`, `close`, `message-sent`, `message-received`, `restart`, `clear`, `feedback`,
-`handoff`, `trigger`, `history-restored`, `unread`, `error`.
+`handoff`, `trigger`, `history-restored`, `unread`, `config-loaded`, `session`, `forget`, `error`.
 
 Forward them to your analytics with one listener, e.g. for GA4 / Google Tag Manager:
 
@@ -222,7 +273,9 @@ Socket.IO payloads (`quick_replies`, `attachment{type:"image"}`, bare custom obj
   in a sandboxed iframe. The e2e suite fires XSS payloads through every message channel.
 - **Rasa does not authenticate the REST webhook.** Use [`examples/gateway`](examples/gateway/)
   (a dependency-free Node proxy) or your API gateway to issue short-lived tokens bound to the
-  sender id and page origin, pin `sender` server-side, rate-limit and restrict CORS.
+  sender id and page origin, pin `sender` server-side, rate-limit and restrict CORS. Point the
+  widget at it with `tokenUrl`; it fetches the token before the first message, refreshes it
+  before expiry and sends it as `Authorization: Bearer`, with zero code on the page.
 - **Content Security Policy.** The widget needs no `'unsafe-inline'`: styles are adopted via
   `CSSStyleSheet.replaceSync()` and colours are set through the CSSOM, icons are inline SVG
   without `style` attributes. A strict policy that works:
@@ -234,7 +287,7 @@ Socket.IO payloads (`quick_replies`, `attachment{type:"image"}`, bare custom obj
   img-src 'self' https: data:;
   frame-src https://www.youtube.com;
   style-src 'self';
-  require-trusted-types-for 'script'; trusted-types dompurify;
+  require-trusted-types-for 'script'; trusted-types dompurify chatbot-widget-loader;
   ```
 
   Under Trusted Types enforcement DOMPurify returns `TrustedHTML` from its `dompurify` policy,
@@ -280,8 +333,8 @@ npm run dev          # demo page on http://localhost:5173 (start `node e2e/mock-
 npm test             # unit tests (vitest + jsdom)
 npm run test:gateway # auth gateway example (node:test)
 npm run e2e          # Playwright against the mock server; set PLAYWRIGHT_CHROMIUM_PATH to reuse a local Chromium
-npm run build        # dist/chatbot-widget.es.js (+chunks) and dist/chatbot-widget.iife.js
+npm run build        # dist/chatbot-widget.es.js (+chunks), dist/chatbot-widget.iife.js, dist/loader.js
 npm run check        # lint + typecheck + test + build + e2e
 ```
 
-Bundle sizes (gzip): core ES ≈ 52 kB (incl. seven locale packs), Chart.js chunk ≈ 82 kB (lazy), Socket.IO chunk ≈ 19 kB (lazy), all-in-one IIFE ≈ 131 kB.
+Bundle sizes (gzip): loader ≈ 0.5 kB, core ES ≈ 52 kB, locale chunks ≈ 0.6 kB each (lazy), Chart.js chunk ≈ 82 kB (lazy), Socket.IO chunk ≈ 19 kB (lazy), all-in-one IIFE ≈ 134 kB.

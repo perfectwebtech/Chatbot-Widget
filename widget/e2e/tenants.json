@@ -1,0 +1,6 @@
+{
+  "default": {
+    "allowedOrigins": ["http://127.0.0.1:4173"],
+    "config": { "botName": "Gateway Bot", "primaryColor": "#8a2be2", "locale": "de" }
+  }
+}

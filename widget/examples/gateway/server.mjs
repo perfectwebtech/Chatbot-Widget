@@ -1,45 +1,48 @@
 /**
- * Reference auth gateway for the Rasa REST webhook. Zero dependencies (Node ≥ 20).
+ * Reference auth + configuration gateway for the Rasa REST webhook. Zero dependencies (Node ≥ 20).
  *
  * Rasa never authenticates `/webhooks/rest/webhook`, so anyone who finds the URL can
  * drive the bot and read any conversation whose sender id they guess. Put this in
  * front of it:
  *
- *   browser ──► gateway (/token, /webhooks/rest/webhook) ──► rasa
+ *   browser ──► gateway ──► rasa (one per tenant)
  *
- *   POST /token                       issue a short-lived token for a fresh (or given) sender id
- *   POST /webhooks/rest/webhook       verify the token, pin `sender` to it, rate-limit, forward
+ *   GET  /config/{key}                 widget configuration for a tenant (remote config)
+ *   POST /token?key={key}              issue / refresh a short-lived session token
+ *   POST /webhooks/rest/webhook        verify the token, pin `sender`, rate-limit, forward
  *
- * Token = base64url(JSON{sub, origin, exp}) + "." + base64url(HMAC-SHA256(secret, payload)).
- * It is bound to the sender id and the page origin, expires after TOKEN_TTL_SECONDS, and is
- * sent by the widget as `Authorization: Bearer …` (config `jwt`). See README.md for the
- * matching widget snippet.
+ * Token = base64url(JSON{sub, key, origin, exp}) + "." + base64url(HMAC-SHA256(secret, payload)).
+ * It is bound to the sender id, the tenant key and the page origin, expires after
+ * TOKEN_TTL_SECONDS, and is sent by the widget as `Authorization: Bearer …`
+ * (`tokenUrl` does all of this automatically; see README.md).
  *
  * Environment:
  *   GATEWAY_SECRET      required, ≥ 32 random bytes (hex/base64), rotate by restarting
- *   RASA_URL            default http://127.0.0.1:5005
- *   ALLOWED_ORIGINS     comma-separated page origins, e.g. https://www.example.com
+ *   TENANTS_FILE        optional JSON: { "<key>": { "rasaUrl", "allowedOrigins", "config" } }
+ *   RASA_URL            default upstream (http://127.0.0.1:5005), used by tenants without one
+ *   ALLOWED_ORIGINS     comma-separated default origins, used by tenants without their own
+ *   PUBLIC_URL          this gateway's public origin, used to fill serverUrl/tokenUrl in configs
  *   PORT                default 8080
  *   TOKEN_TTL_SECONDS   default 900
  *   RATE_PER_MINUTE     per sender, default 30; per IP is 4× that
  *   MAX_BODY_BYTES      default 16384
  */
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 
+const DEFAULT_TENANT = "default";
+
 export function createGateway(options = {}) {
+  const envOrigins = (process.env.ALLOWED_ORIGINS ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
   const config = {
     secret: options.secret ?? process.env.GATEWAY_SECRET,
-    rasaUrl: (options.rasaUrl ?? process.env.RASA_URL ?? "http://127.0.0.1:5005").replace(
-      /\/$/,
-      "",
-    ),
-    allowedOrigins:
-      options.allowedOrigins ??
-      (process.env.ALLOWED_ORIGINS ?? "")
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean),
+    rasaUrl: stripSlash(options.rasaUrl ?? process.env.RASA_URL ?? "http://127.0.0.1:5005"),
+    allowedOrigins: options.allowedOrigins ?? envOrigins,
+    publicUrl: options.publicUrl ?? process.env.PUBLIC_URL ?? null,
     tokenTtlSeconds: Number(options.tokenTtlSeconds ?? process.env.TOKEN_TTL_SECONDS ?? 900),
     ratePerMinute: Number(options.ratePerMinute ?? process.env.RATE_PER_MINUTE ?? 30),
     maxBodyBytes: Number(options.maxBodyBytes ?? process.env.MAX_BODY_BYTES ?? 16384),
@@ -50,17 +53,38 @@ export function createGateway(options = {}) {
   if (!config.secret || config.secret.length < 32) {
     throw new Error("GATEWAY_SECRET must be set to at least 32 characters");
   }
-  if (config.allowedOrigins.length === 0) {
-    throw new Error("ALLOWED_ORIGINS must list at least one page origin");
+
+  /* ---------- tenants ---------- */
+  const rawTenants =
+    options.tenants ??
+    (process.env.TENANTS_FILE
+      ? JSON.parse(readFileSync(process.env.TENANTS_FILE, "utf8"))
+      : { [DEFAULT_TENANT]: {} });
+  const tenants = new Map();
+  for (const [key, tenant] of Object.entries(rawTenants)) {
+    if (!/^[\w-]{1,64}$/.test(key)) throw new Error(`invalid tenant key "${key}"`);
+    const origins = tenant.allowedOrigins ?? config.allowedOrigins;
+    if (!Array.isArray(origins) || origins.length === 0) {
+      throw new Error(`tenant "${key}" needs allowedOrigins (or set ALLOWED_ORIGINS)`);
+    }
+    tenants.set(key, {
+      key,
+      rasaUrl: stripSlash(tenant.rasaUrl ?? config.rasaUrl),
+      allowedOrigins: origins,
+      config: tenant.config && typeof tenant.config === "object" ? tenant.config : {},
+    });
   }
+  if (tenants.size === 0) throw new Error("at least one tenant is required");
+  const allOrigins = new Set([...tenants.values()].flatMap((t) => t.allowedOrigins));
+  const tenantFor = (key) => tenants.get(key ?? DEFAULT_TENANT) ?? null;
 
   /* ---------- tokens ---------- */
   const b64url = (buf) => Buffer.from(buf).toString("base64url");
   const sign = (payload) => createHmac("sha256", config.secret).update(payload).digest();
 
-  function issueToken(sub, origin) {
+  function issueToken(sub, origin, key = DEFAULT_TENANT) {
     const exp = Math.floor(config.now() / 1000) + config.tokenTtlSeconds;
-    const payload = b64url(JSON.stringify({ sub, origin, exp }));
+    const payload = b64url(JSON.stringify({ sub, key, origin, exp }));
     return { token: `${payload}.${b64url(sign(payload))}`, sender: sub, expiresAt: exp * 1000 };
   }
 
@@ -79,7 +103,9 @@ export function createGateway(options = {}) {
     }
     if (typeof claims.sub !== "string" || claims.origin !== origin) return null;
     if (typeof claims.exp !== "number" || claims.exp * 1000 < config.now()) return null;
-    return claims;
+    const tenant = tenantFor(claims.key);
+    if (!tenant || !tenant.allowedOrigins.includes(origin)) return null;
+    return { ...claims, key: tenant.key };
   }
 
   /* ---------- rate limiting (fixed window, in memory) ---------- */
@@ -97,13 +123,13 @@ export function createGateway(options = {}) {
   }
 
   /* ---------- http helpers ---------- */
-  function cors(req, res) {
+  function cors(req, res, origins) {
     const origin = req.headers.origin;
-    if (!origin || !config.allowedOrigins.includes(origin)) return false;
+    if (!origin || !origins.includes(origin)) return false;
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Vary", "Origin");
     res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
-    res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     res.setHeader("Access-Control-Max-Age", "600");
     return true;
   }
@@ -143,25 +169,58 @@ export function createGateway(options = {}) {
   const clientIp = (req) =>
     (req.headers["x-forwarded-for"] ?? "").split(",")[0].trim() || req.socket.remoteAddress || "?";
 
+  function publicUrl(req) {
+    if (config.publicUrl) return stripSlash(config.publicUrl);
+    const proto = (req.headers["x-forwarded-proto"] ?? "http").split(",")[0].trim();
+    return `${proto}://${req.headers.host}`;
+  }
+
+  function readBearer(req) {
+    const header = req.headers.authorization ?? "";
+    return header.startsWith("Bearer ") ? header.slice(7) : null;
+  }
+
   /* ---------- handler ---------- */
   async function handle(req, res) {
     const url = new URL(req.url, "http://gateway");
     const origin = req.headers.origin;
-    const allowed = cors(req, res);
+
+    if (req.method === "GET" && url.pathname === "/health") return json(res, 200, { ok: true });
+
+    // Resolve the tenant: from the path (/config/{key}), the query (?key=) or, later, the token.
+    const configMatch = /^\/config\/([\w-]+)$/.exec(url.pathname);
+    const isWebhook = url.pathname === "/webhooks/rest/webhook";
+    const keyHint = configMatch?.[1] ?? url.searchParams.get("key") ?? undefined;
+    // the webhook learns its tenant from the token; other routes default to "default"
+    let tenant = keyHint !== undefined || !isWebhook ? tenantFor(keyHint) : null;
 
     if (req.method === "OPTIONS") {
-      res.writeHead(allowed ? 204 : 403);
+      // Preflights carry no token, so accept any tenant's origin here; the real request re-checks.
+      res.writeHead(cors(req, res, tenant ? tenant.allowedOrigins : [...allOrigins]) ? 204 : 403);
       res.end();
       return;
     }
-    if (req.method === "GET" && url.pathname === "/health") return json(res, 200, { ok: true });
-    if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
-    if (!allowed) return json(res, 403, { error: "origin not allowed" });
+    if (!tenant && !isWebhook) return json(res, 404, { error: "unknown tenant" });
+    if (!cors(req, res, tenant ? tenant.allowedOrigins : [...allOrigins])) {
+      return json(res, 403, { error: "origin not allowed" });
+    }
 
     const ip = clientIp(req);
     if (!allow(`ip:${ip}`, config.ratePerMinute * 4)) {
       return json(res, 429, { error: "too many requests" });
     }
+
+    if (configMatch) {
+      if (req.method !== "GET") return json(res, 405, { error: "method not allowed" });
+      const base = publicUrl(req);
+      return json(res, 200, {
+        serverUrl: `${base}/webhooks/rest/webhook`,
+        tokenUrl: `${base}/token`,
+        ...tenant.config,
+        widgetKey: tenant.key,
+      });
+    }
+    if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
 
     let raw;
     try {
@@ -179,15 +238,19 @@ export function createGateway(options = {}) {
     }
 
     if (url.pathname === "/token") {
-      // Refreshing: a valid, unexpired token keeps its sender id. Otherwise mint a new one.
+      // Refreshing: a valid, unexpired token for this tenant keeps its sender id. Otherwise mint one.
       const previous = verifyToken(readBearer(req), origin);
-      const sender = previous?.sub ?? randomUUID();
-      return json(res, 200, issueToken(sender, origin));
+      const sender = previous && previous.key === tenant.key ? previous.sub : randomUUID();
+      return json(res, 200, issueToken(sender, origin, tenant.key));
     }
 
     if (url.pathname === "/webhooks/rest/webhook") {
       const claims = verifyToken(readBearer(req), origin);
       if (!claims) return json(res, 401, { error: "invalid or expired token" });
+      tenant = tenantFor(claims.key);
+      if (!cors(req, res, tenant.allowedOrigins)) {
+        return json(res, 403, { error: "origin not allowed" });
+      }
       if (!allow(`sender:${claims.sub}`, config.ratePerMinute)) {
         return json(res, 429, { error: "too many requests" });
       }
@@ -202,9 +265,11 @@ export function createGateway(options = {}) {
           ...(body.metadata && typeof body.metadata === "object" ? body.metadata : {}),
           origin,
           ip,
+          tenant: tenant.key,
         },
       });
-      const upstreamUrl = `${config.rasaUrl}/webhooks/rest/webhook${url.search}`;
+      const stream = url.searchParams.get("stream") === "true" ? "?stream=true" : "";
+      const upstreamUrl = `${tenant.rasaUrl}/webhooks/rest/webhook${stream}`;
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), config.upstreamTimeoutMs);
       try {
@@ -241,12 +306,11 @@ export function createGateway(options = {}) {
     json(res, 404, { error: "not found" });
   }
 
-  function readBearer(req) {
-    const header = req.headers.authorization ?? "";
-    return header.startsWith("Bearer ") ? header.slice(7) : null;
-  }
+  return { handle, issueToken, verifyToken, config, tenants };
+}
 
-  return { handle, issueToken, verifyToken, config };
+function stripSlash(url) {
+  return String(url).replace(/\/$/, "");
 }
 
 const isMain = process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href;
@@ -260,6 +324,6 @@ if (isMain) {
       res.end();
     });
   }).listen(port, () => {
-    console.error(`gateway on :${port} → ${gateway.config.rasaUrl}`);
+    console.error(`gateway on :${port} → ${[...gateway.tenants.keys()].join(", ")}`);
   });
 }

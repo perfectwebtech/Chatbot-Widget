@@ -22,7 +22,44 @@ node examples/gateway/server.mjs           # listens on :8080
 
 Run its tests with `npm run test:gateway`.
 
+## Multi-tenant mode
+
+Point `TENANTS_FILE` at a JSON file; each key is a widget key with its own Rasa, origins and
+widget configuration:
+
+```json
+{
+  "acme-www": {
+    "rasaUrl": "http://rasa-acme:5005",
+    "allowedOrigins": ["https://www.acme.example"],
+    "config": { "botName": "Acme Assistant", "primaryColor": "#ff6600", "locale": "de" }
+  },
+  "default": { "allowedOrigins": ["https://www.example.com"] }
+}
+```
+
+`GET /config/{key}` returns that `config` with `serverUrl`, `tokenUrl` and `widgetKey` filled
+in (set `PUBLIC_URL` to this gateway's public origin), `POST /token?key={key}` mints a token
+bound to the tenant, and the webhook forwards to the tenant's `rasaUrl`. Without a tenants
+file a single `default` tenant uses `RASA_URL` and `ALLOWED_ORIGINS`.
+
 ## Widget configuration
+
+Zero-code: let the widget do the token dance itself.
+
+```html
+<script
+  src="https://cdn.example.com/widget/2.0.0/loader.js"
+  data-widget-key="acme-www"
+  data-config-url="https://chat-gateway.example.com/config/{key}"
+  async
+></script>
+```
+
+or, without remote configuration, `init({ serverUrl: gateway + "/webhooks/rest/webhook",
+tokenUrl: gateway + "/token", widgetKey: "acme-www" })`.
+
+Manual control of the token (for example to mint it from your own login session):
 
 ```js
 const gateway = "https://chat-gateway.example.com";
